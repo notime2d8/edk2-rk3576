@@ -113,6 +113,11 @@ if [ "$BOARD" = vitapro ]; then
     if [ "${2:-}" = hdmi-nldo3-test ]; then
         BUILD_OPTIONS+=(-D VITA_HDMI_NLDO3_TEST=TRUE)
     fi
+    # CPU rail test builds (VitaPro.dsc): VITA_CPU_TEST=CPU1608 or CPU1800RAILS.
+    if [ -n "${VITA_CPU_TEST:-}" ]; then
+        BUILD_OPTIONS+=(-D VITA_CPU_TEST="$VITA_CPU_TEST")
+        FW_REV="${FW_REV}-${VITA_CPU_TEST}"
+    fi
 fi
 
 set +e

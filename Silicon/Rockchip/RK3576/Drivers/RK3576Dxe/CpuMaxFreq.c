@@ -570,3 +570,349 @@ RK3576CpuMaxFreqStart (
     DEBUG ((DEBUG_ERROR, "CpuMaxFreq: could not register for the I2C bus, staying at the default rate\n"));
   }
 }
+
+//
+// CPU rail log and rail-first test builds (PcdCpuRailLog, PcdCpuRailMinUv)
+// ------------------------------------------------------------------------
+//
+// For the Windows 0x1A/0x5100 investigation on the RG Vita Pro: the board
+// runs its clusters at 1800 MHz (VitaPro.dsc), and nothing in the firmware
+// sets the CPU rails, so whatever the PMIC or the SPL left on BUCK1 and
+// BUCK3 is what the cores get.  Mainline wants 825 mV (A53) and 800 mV
+// (A72) at 1800 MHz.  These builds:
+//
+//   - always (PcdCpuRailLog): read both rails' ON_VSEL and the PMIC ID,
+//     and write one record per boot to the NV variable VitaCpuRailLog;
+//   - with PcdCpuRailMinUv: raise each rail below that value to it, read
+//     the selector back and wait out the ramp exactly as RaiseRail() does,
+//     and only then set that cluster to PcdCPU{L,B}ClusterClockHz.  A rail
+//     that cannot be read or raised leaves its cluster at the boot rate.
+//
+// The record goes to the FIT nvdata store on the card: a variable written
+// before ReadyToBoot is in RkFvbDxe's buffer when it dumps the store to the
+// boot medium (ReadyToBoot, every image load after it, and reset).  The
+// store is append-only until reclaimed, so earlier boots' records stay as
+// deleted entries; read-rail-log.py prints all of them from a saved
+// firmware-region image.
+//
+
+#define VITA_RAIL_LOG_SIGNATURE  SIGNATURE_32 ('V', 'R', 'L', '1')
+
+//
+// {06c3e6c8-1496-4948-a61b-371b9e0488be}
+//
+STATIC EFI_GUID  mVitaRailLogGuid = {
+  0x06c3e6c8, 0x1496, 0x4948, { 0xa6, 0x1b, 0x37, 0x1b, 0x9e, 0x04, 0x88, 0xbe }
+};
+
+#define VITA_RAIL_FLAG_PMIC_OK         BIT0   // RK806 ID read and matched
+#define VITA_RAIL_FLAG_RAISE_WANTED    BIT1   // PcdCpuRailMinUv != 0
+#define VITA_RAIL_FLAG_BUCK1_OK        BIT2   // BUCK1 at or raised to the minimum
+#define VITA_RAIL_FLAG_BUCK3_OK        BIT3   // BUCK3 at or raised to the minimum
+#define VITA_RAIL_FLAG_CLOCKS_HERE     BIT4   // this code set the clocks (rail-first)
+#define VITA_RAIL_FLAG_RATE_B_FAILED   BIT5   // ARMCLK_B RateSet failed or skipped
+#define VITA_RAIL_FLAG_RATE_L_FAILED   BIT6   // ARMCLK_L RateSet failed or skipped
+
+#pragma pack (1)
+typedef struct {
+  UINT32    Signature;      // 'VRL1'
+  UINT16    Version;        // 1
+  UINT16    Size;           // sizeof (VITA_RAIL_LOG)
+  UINT32    Sequence;       // previous record's + 1
+  UINT8     BuildTag;       // PcdCpuRailBuildTag: 1 CPU1608, 2 CPU1800-Rails
+  UINT8     Flags;          // VITA_RAIL_FLAG_*
+  UINT8     PmicName;       // RK806 CHIP_NAME (0x5A)
+  UINT8     PmicVer;        // RK806 CHIP_VER (0x5B)
+  UINT8     Buck1Before;    // BUCK1_ON_VSEL (0x1A) at boot, 0xFF unread
+  UINT8     Buck3Before;    // BUCK3_ON_VSEL (0x1C) at boot, 0xFF unread
+  UINT8     Buck1After;     // after any raise, read back; 0xFF unread
+  UINT8     Buck3After;
+  UINT32    MinUv;          // PcdCpuRailMinUv
+  UINT64    BootHzB;        // ARMCLK_B before anything changed it (0 unknown)
+  UINT64    BootHzL;        // ARMCLK_L
+  UINT64    RequestedHzB;   // PcdCPUBClusterClockHz
+  UINT64    RequestedHzL;   // PcdCPULClusterClockHz
+  UINT64    ReadbackHzB;    // SCMI RateGet after the clocks were set
+  UINT64    ReadbackHzL;
+} VITA_RAIL_LOG;
+#pragma pack ()
+
+STATIC SCMI_CLOCK2_PROTOCOL  *mRailClock;
+STATIC EFI_EVENT             mRailNotifyEvent;
+STATIC VOID                  *mRailRegistration;
+STATIC VITA_RAIL_LOG         mRailLog;
+
+/**
+  Raise a rail to at least TargetUv: read, write, read back, wait the ramp.
+  Never lowers it.  Returns the selector now on the rail in *After.
+**/
+STATIC
+EFI_STATUS
+RailRaiseTo (
+  IN  CONST CPU_CLUSTER_MAX  *Cluster,
+  IN  UINT8                  Before,
+  IN  UINT32                 TargetUv,
+  OUT UINT8                  *After
+  )
+{
+  EFI_STATUS  Status;
+  UINT8       Target;
+
+  *After = Before;
+  if ((TargetUv < CPU_RAIL_UV_MIN) || (TargetUv > CPU_RAIL_UV_MAX) ||
+      (((TargetUv - RK806_BUCK_UV_BASE) % RK806_BUCK_UV_STEP) != 0))
+  {
+    DEBUG ((DEBUG_ERROR, "CpuRail: %a: target %u uV is not a valid CPU rail selector\n", Cluster->Rail, TargetUv));
+    return EFI_INVALID_PARAMETER;
+  }
+
+  Target = (UINT8)((TargetUv - RK806_BUCK_UV_BASE) / RK806_BUCK_UV_STEP);
+  if (Before >= Target) {
+    DEBUG ((DEBUG_ERROR, "CpuRail: %a: %u uV, at or above %u uV, not written\n", Cluster->Rail, VselToUv (Before), TargetUv));
+    return EFI_SUCCESS;
+  }
+
+  Status = Rk806Write (Cluster->VselReg, Target);
+  if (EFI_ERROR (Status)) {
+    DEBUG ((DEBUG_ERROR, "CpuRail: %a: write 0x%02x failed: %r\n", Cluster->Rail, Target, Status));
+    return Status;
+  }
+
+  Status = Rk806Read (Cluster->VselReg, After);
+  if (EFI_ERROR (Status) || (*After != Target)) {
+    DEBUG ((
+      DEBUG_ERROR,
+      "CpuRail: %a: wrote 0x%02x, read back 0x%02x (%r); putting 0x%02x back\n",
+      Cluster->Rail,
+      Target,
+      *After,
+      Status,
+      Before
+      ));
+    Rk806Write (Cluster->VselReg, Before);
+    if (EFI_ERROR (Rk806Read (Cluster->VselReg, After))) {
+      *After = 0xFF;
+    }
+
+    return EFI_DEVICE_ERROR;
+  }
+
+  MicroSecondDelay ((TargetUv - VselToUv (Before)) / RK806_BUCK_SLOWEST_RAMP_UV_US + 1 + CPU_RAIL_SETTLE_US);
+  DEBUG ((
+    DEBUG_ERROR,
+    "CpuRail: %a: %u uV -> %u uV (selector 0x%02x -> 0x%02x)\n",
+    Cluster->Rail,
+    VselToUv (Before),
+    TargetUv,
+    Before,
+    Target
+    ));
+  return EFI_SUCCESS;
+}
+
+STATIC
+BOOLEAN
+RailSetClock (
+  IN  UINT32       ScmiClock,
+  IN  CONST CHAR8  *Name,
+  IN  UINT64       TargetHz
+  )
+{
+  EFI_STATUS  Status;
+
+  if (TargetHz == 0) {
+    return FALSE;
+  }
+
+  Status = mRailClock->RateSet (mRailClock, ScmiClock, TargetHz);
+  DEBUG ((DEBUG_ERROR, "CpuRail: %a: RateSet %lu Hz: %r\n", Name, TargetHz, Status));
+  return !EFI_ERROR (Status);
+}
+
+STATIC
+VOID
+RailWriteLog (
+  VOID
+  )
+{
+  EFI_STATUS     Status;
+  VITA_RAIL_LOG  Previous;
+  UINTN          Size;
+  UINT64         Rate;
+
+  Rate   = 0;
+  Status = mRailClock->RateGet (mRailClock, SCMI_ARMCLK_B, &Rate);
+  mRailLog.ReadbackHzB = EFI_ERROR (Status) ? 0 : Rate;
+  Rate   = 0;
+  Status = mRailClock->RateGet (mRailClock, SCMI_ARMCLK_L, &Rate);
+  mRailLog.ReadbackHzL = EFI_ERROR (Status) ? 0 : Rate;
+
+  Size = sizeof (Previous);
+  ZeroMem (&Previous, sizeof (Previous));
+  Status = gRT->GetVariable (L"VitaCpuRailLog", &mVitaRailLogGuid, NULL, &Size, &Previous);
+  mRailLog.Sequence = (!EFI_ERROR (Status) && (Previous.Signature == VITA_RAIL_LOG_SIGNATURE))
+                      ? Previous.Sequence + 1 : 1;
+
+  Status = gRT->SetVariable (
+                  L"VitaCpuRailLog",
+                  &mVitaRailLogGuid,
+                  EFI_VARIABLE_NON_VOLATILE | EFI_VARIABLE_BOOTSERVICE_ACCESS | EFI_VARIABLE_RUNTIME_ACCESS,
+                  sizeof (mRailLog),
+                  &mRailLog
+                  );
+  DEBUG ((
+    DEBUG_ERROR,
+    "CpuRail: log #%u (%r): tag %u flags 0x%02x BUCK1 0x%02x->0x%02x BUCK3 0x%02x->0x%02x, B %lu->%lu Hz, L %lu->%lu Hz\n",
+    mRailLog.Sequence,
+    Status,
+    mRailLog.BuildTag,
+    mRailLog.Flags,
+    mRailLog.Buck1Before,
+    mRailLog.Buck1After,
+    mRailLog.Buck3Before,
+    mRailLog.Buck3After,
+    mRailLog.BootHzB,
+    mRailLog.ReadbackHzB,
+    mRailLog.BootHzL,
+    mRailLog.ReadbackHzL
+    ));
+}
+
+STATIC
+VOID
+RailRun (
+  VOID
+  )
+{
+  UINT8    Vsel;
+  UINT8    After;
+  UINT32   MinUv;
+  BOOLEAN  Ok[ARRAY_SIZE (mClusters)];
+  UINTN    Index;
+
+  MinUv = FixedPcdGet32 (PcdCpuRailMinUv);
+  if (MinUv != 0) {
+    mRailLog.Flags |= VITA_RAIL_FLAG_RAISE_WANTED | VITA_RAIL_FLAG_CLOCKS_HERE;
+  }
+
+  if (EFI_ERROR (Rk806Read (RK806_CHIP_NAME, &mRailLog.PmicName)) ||
+      EFI_ERROR (Rk806Read (RK806_CHIP_VER, &mRailLog.PmicVer)) ||
+      (((((UINT32)mRailLog.PmicName << 8) | mRailLog.PmicVer) & RK8XX_ID_MSK) != RK806_ID))
+  {
+    DEBUG ((DEBUG_ERROR, "CpuRail: no RK806 at 0x%02x; rails not read\n", FixedPcdGet8 (PcdRk806I2cAddress)));
+    if (MinUv != 0) {
+      mRailLog.Flags |= VITA_RAIL_FLAG_RATE_B_FAILED | VITA_RAIL_FLAG_RATE_L_FAILED;
+      DEBUG ((DEBUG_ERROR, "CpuRail: rails unknown, both clusters stay at the boot rate\n"));
+    }
+
+    RailWriteLog ();
+    return;
+  }
+
+  mRailLog.Flags |= VITA_RAIL_FLAG_PMIC_OK;
+
+  //
+  // mClusters[0] is the A72 on BUCK1, mClusters[1] the A53 on BUCK3.
+  //
+  for (Index = 0; Index < ARRAY_SIZE (mClusters); Index++) {
+    Ok[Index] = FALSE;
+    After     = 0xFF;
+    Vsel      = 0xFF;   // stays 0xFF if the I2C read fails; an out-of-range raw value is kept
+    if (EFI_ERROR (ReadRail (&mClusters[Index], &Vsel))) {
+      After = Vsel;
+    } else {
+      DEBUG ((DEBUG_ERROR, "CpuRail: %a: %u uV at boot (selector 0x%02x)\n", mClusters[Index].Rail, VselToUv (Vsel), Vsel));
+      After = Vsel;
+      if (MinUv == 0) {
+        Ok[Index] = TRUE;
+      } else {
+        Ok[Index] = !EFI_ERROR (RailRaiseTo (&mClusters[Index], Vsel, MinUv, &After));
+      }
+    }
+
+    if (Index == 0) {
+      mRailLog.Buck1Before = Vsel;
+      mRailLog.Buck1After  = After;
+      mRailLog.Flags      |= Ok[Index] ? VITA_RAIL_FLAG_BUCK1_OK : 0;
+    } else {
+      mRailLog.Buck3Before = Vsel;
+      mRailLog.Buck3After  = After;
+      mRailLog.Flags      |= Ok[Index] ? VITA_RAIL_FLAG_BUCK3_OK : 0;
+    }
+  }
+
+  if (MinUv != 0) {
+    //
+    // Rail first, then that cluster's clock; a cluster whose rail is not at
+    // the minimum stays at the boot rate.
+    //
+    if (!Ok[0] || !RailSetClock (SCMI_ARMCLK_B, "ARMCLK_B (A72)", mRailLog.RequestedHzB)) {
+      mRailLog.Flags |= VITA_RAIL_FLAG_RATE_B_FAILED;
+    }
+
+    if (!Ok[1] || !RailSetClock (SCMI_ARMCLK_L, "ARMCLK_L (A53)", mRailLog.RequestedHzL)) {
+      mRailLog.Flags |= VITA_RAIL_FLAG_RATE_L_FAILED;
+    }
+  }
+
+  RailWriteLog ();
+}
+
+STATIC
+VOID
+EFIAPI
+OnI2cMasterAvailableForRail (
+  IN EFI_EVENT  Event,
+  IN VOID       *Context
+  )
+{
+  mI2c = FindPmicBus ();
+  if (mI2c == NULL) {
+    return;   // another bus; wait for the PMIC's
+  }
+
+  gBS->CloseEvent (Event);
+  mRailNotifyEvent = NULL;
+
+  RailRun ();
+}
+
+VOID
+RK3576CpuRailStart (
+  IN SCMI_CLOCK2_PROTOCOL  *Clock,
+  IN UINT64                BootHzL,
+  IN UINT64                BootHzB
+  )
+{
+  if (!FixedPcdGetBool (PcdCpuRailLog) && (FixedPcdGet32 (PcdCpuRailMinUv) == 0)) {
+    return;
+  }
+
+  ZeroMem (&mRailLog, sizeof (mRailLog));
+  mRailLog.Signature    = VITA_RAIL_LOG_SIGNATURE;
+  mRailLog.Version      = 1;
+  mRailLog.Size         = sizeof (mRailLog);
+  mRailLog.BuildTag     = FixedPcdGet8 (PcdCpuRailBuildTag);
+  mRailLog.MinUv        = FixedPcdGet32 (PcdCpuRailMinUv);
+  mRailLog.Buck1Before  = 0xFF;
+  mRailLog.Buck3Before  = 0xFF;
+  mRailLog.Buck1After   = 0xFF;
+  mRailLog.Buck3After   = 0xFF;
+  mRailLog.BootHzB      = BootHzB;
+  mRailLog.BootHzL      = BootHzL;
+  mRailLog.RequestedHzB = PcdGet64 (PcdCPUBClusterClockHz);
+  mRailLog.RequestedHzL = PcdGet64 (PcdCPULClusterClockHz);
+  mRailClock            = Clock;
+
+  mRailNotifyEvent = EfiCreateProtocolNotifyEvent (
+                       &gRockchipI2cMasterProtocolGuid,
+                       TPL_CALLBACK,
+                       OnI2cMasterAvailableForRail,
+                       NULL,
+                       &mRailRegistration
+                       );
+  if (mRailNotifyEvent == NULL) {
+    DEBUG ((DEBUG_ERROR, "CpuRail: could not register for the I2C bus; no rail log, clocks %a\n",
+            (FixedPcdGet32 (PcdCpuRailMinUv) != 0) ? "stay at the boot rate" : "as set"));
+  }
+}

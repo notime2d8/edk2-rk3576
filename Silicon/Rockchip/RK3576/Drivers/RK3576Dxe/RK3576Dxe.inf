@@ -100,6 +100,9 @@
   gRK3576TokenSpaceGuid.PcdAcpiCpuIdleStatesDefault
   gRK3576TokenSpaceGuid.PcdCpuMaxFreqSupported
   gRK3576TokenSpaceGuid.PcdCpuMaxFreqDefault
+  gRK3576TokenSpaceGuid.PcdCpuRailLog
+  gRK3576TokenSpaceGuid.PcdCpuRailMinUv
+  gRK3576TokenSpaceGuid.PcdCpuRailBuildTag
   gRK3576TokenSpaceGuid.PcdRk806I2cBus
   gRK3576TokenSpaceGuid.PcdGpuRailReport
   gRK3576TokenSpaceGuid.PcdGpuRail775Supported

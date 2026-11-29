@@ -28,6 +28,14 @@
 !ifndef RK_DW_HDMI_QP_ENABLE
   DEFINE RK_DW_HDMI_QP_ENABLE      = FALSE
 !endif
+  # CPU rail tests for the Windows 0x1A/0x5100 (scripts/build.sh reads
+  # VITA_CPU_TEST from the environment): NONE (the board's normal 1800 MHz
+  # at inherited rails), CPU1608 (both clusters at 1608 MHz), or
+  # CPU1800RAILS (BUCK1 and BUCK3 raised to 875 mV, then 1800 MHz).  Both
+  # tests log the rails at boot to the NV variable VitaCpuRailLog.
+!ifndef VITA_CPU_TEST
+  DEFINE VITA_CPU_TEST             = NONE
+!endif
   DEFINE RK_DISPLAY_ENABLE         = TRUE
   DEFINE RK_DW_MIPI_DSI2_ENABLE    = TRUE
 !ifndef VITA_USB_LATE_ATTACH_TEST
@@ -80,9 +88,28 @@
   gRK3576TokenSpaceGuid.PcdRk806I2cBus|1
   gRK3576TokenSpaceGuid.PcdAcpiPwrKeySupported|TRUE
   gRK3576TokenSpaceGuid.PcdAcpiPwrKeyDefault|1
+!if $(VITA_CPU_TEST) == CPU1608
+  # 0x1A test: the mainline 1608 MHz OPP (A53 750 mV, A72 737.5 mV minimum),
+  # at the inherited rails, which read 850 mV on a 1608 MHz boot.
+  gRK3576TokenSpaceGuid.PcdCPULClusterClockHz|1608000000
+  gRK3576TokenSpaceGuid.PcdCPUBClusterClockHz|1608000000
+  gRK3576TokenSpaceGuid.PcdCpuRailLog|TRUE
+  gRK3576TokenSpaceGuid.PcdCpuRailBuildTag|1
+!elseif $(VITA_CPU_TEST) == CPU1800RAILS
+  # 0x1A test: 1800 MHz with BUCK1 (A72) and BUCK3 (A53) raised to 875 mV
+  # first: 50 mV over mainline's 825 mV (A53) and 75 mV over 800 mV (A72),
+  # under the 950 mV rail maximum.  A rail that cannot be raised keeps its
+  # cluster at the boot rate.
+  gRK3576TokenSpaceGuid.PcdCPULClusterClockHz|1800000000
+  gRK3576TokenSpaceGuid.PcdCPUBClusterClockHz|1800000000
+  gRK3576TokenSpaceGuid.PcdCpuRailLog|TRUE
+  gRK3576TokenSpaceGuid.PcdCpuRailMinUv|875000
+  gRK3576TokenSpaceGuid.PcdCpuRailBuildTag|2
+!else
   # Use the 1800 MHz operating point at the board's inherited CPU rail settings.
   gRK3576TokenSpaceGuid.PcdCPULClusterClockHz|1800000000
   gRK3576TokenSpaceGuid.PcdCPUBClusterClockHz|1800000000
+!endif
   gRK3576TokenSpaceGuid.PcdAcpiNpuDefault|0
   gRK3576TokenSpaceGuid.PcdAcpiVdecDefault|0
   gRK3576TokenSpaceGuid.PcdAcpiLedsSupported|TRUE
