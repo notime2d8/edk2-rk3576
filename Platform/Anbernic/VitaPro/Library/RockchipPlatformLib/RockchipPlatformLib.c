@@ -313,6 +313,13 @@ HdmiTxIomux (
   MicroSecondDelay (5000);
 }
 
+//
+// RTL8852BE power sequencing (vcc_wifi on GPIO1_D2, WL_EN on GPIO0_C6).
+//
+#define WLAN_POWER_OFF_US      300000
+#define WLAN_SUPPLY_SETTLE_US  50000
+#define WLAN_ENABLE_SETTLE_US  50000
+
 VOID
 EFIAPI
 PcieIoInit (
@@ -323,6 +330,15 @@ PcieIoInit (
     SetGpioOutput (2, GPIO_PIN_PB4, FALSE); // Hold PERST# low.
     SetGpioOutput (0, GPIO_PIN_PC6, FALSE); // WLAN enable.
     SetGpioOutput (1, GPIO_PIN_PD2, FALSE); // WLAN 3.3 V.
+
+    //
+    // A restart from Windows leaves the RTL8852BE powered and running: nothing
+    // turns vcc_wifi off before the reset. Switching the supply off and
+    // straight back on in PciePowerEn doesn't let it collapse, so the radio
+    // never really resets and may not train a link. Keep it off long enough to
+    // discharge, as a cold boot does.
+    //
+    MicroSecondDelay (WLAN_POWER_OFF_US);
   }
 }
 
@@ -336,8 +352,9 @@ PciePowerEn (
   if (Segment == 0) {
     if (Enable) {
       GpioPinWrite (1, GPIO_PIN_PD2, TRUE);
-      MicroSecondDelay (10000);
+      MicroSecondDelay (WLAN_SUPPLY_SETTLE_US);
       GpioPinWrite (0, GPIO_PIN_PC6, TRUE);
+      MicroSecondDelay (WLAN_ENABLE_SETTLE_US);
     } else {
       GpioPinWrite (0, GPIO_PIN_PC6, FALSE);
       GpioPinWrite (1, GPIO_PIN_PD2, FALSE);
