@@ -1,0 +1,33 @@
+--- a/arch/arm/mach-rockchip/spl.c
++++ b/arch/arm/mach-rockchip/spl.c
+@@ -107,10 +107,22 @@
+ 	return 0;
+ }
+ 
++/* RG Vita Pro GPIO3_A4 (amber), GPIO3_A5 (green), GPIO3_A6 (red). */
++static void vitapro_boot_led(u32 led)
++{
++	const u32 leds = BIT(4) | BIT(5) | BIT(6);
++
++	writel(BIT(19) | BIT(20), 0x27200848); /* GPIO3 clocks */
++	writel((leds << 16) | led, 0x2ae30000);
++	writel((leds << 16) | leds, 0x2ae30008);
++	writel(GENMASK(27, 16), 0x26044064); /* GPIO3A mux, pins 4 to 6 */
++}
++
+ void board_init_f(ulong dummy)
+ {
+ 	int ret;
+ 
++	vitapro_boot_led(BIT(6));
+ 	board_early_init_f();
+ 
+ 	ret = spl_early_init();
+@@ -147,6 +159,7 @@
+ 
+ void spl_board_prepare_for_boot(void)
+ {
++	vitapro_boot_led(BIT(4));
+ 	if (!IS_ENABLED(CONFIG_ARM64) || CONFIG_IS_ENABLED(SYS_DCACHE_OFF))
+ 		return;
+ 

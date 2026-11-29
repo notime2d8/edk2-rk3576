@@ -24,6 +24,8 @@
   LcdGraphicsOutputBlt.c
   LcdGraphicsOutputDxe.c
   LcdGraphicsOutputDxe.h
+  LcdBootLogo.c
+  LcdBootLogo.h
 
 [Packages]
   ArmPlatformPkg/ArmPlatformPkg.dec
@@ -36,6 +38,8 @@
 [LibraryClasses]
   BaseLib
   BaseMemoryLib
+  BmpSupportLib
+  MemoryAllocationLib
   DebugLib
   UefiBootServicesTableLib
   UefiDriverEntryPoint
@@ -44,6 +48,7 @@
   RockchipDisplayLib
 
 [Protocols]
+  gEfiAcpiSdtProtocolGuid
   gEfiCpuArchProtocolGuid
   gEfiDevicePathProtocolGuid
   gEfiEdidActiveProtocolGuid
@@ -68,6 +73,9 @@
   gRK3588TokenSpaceGuid.PcdDisplayForceOutput
   gRK3588TokenSpaceGuid.PcdDisplayDuplicateOutput
   gRK3588TokenSpaceGuid.PcdDisplayRotation
+
+[FixedPcd]
+  gRK3588TokenSpaceGuid.PcdRotateNativeBootLogo
 
 [Depex]
   gEfiCpuArchProtocolGuid AND

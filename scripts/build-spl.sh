@@ -1,9 +1,8 @@
 #!/usr/bin/env bash
 #
-# Build the U-Boot SPL (idbloader.img: DDR init blob + SPL) for a board, with
-# the patches in uboot/<version>/, into out/<PLATFORM>/idbloader.img.
-# scripts/package.sh uses that file in preference to the prebuilt one in
-# binaries/.
+# Build the U-Boot SPL and DDR init blob into out/<PLATFORM>/idbloader.img.
+# Boards that require the RK3576 SD boost get idbloader-sd-boost.img.
+# scripts/package.sh uses the board's loader when assembling the image.
 #
 # Usage:  scripts/build-spl.sh <board>
 #
@@ -13,8 +12,8 @@
 # Inputs, all pinned:
 #   U-Boot      SPL_UBOOT_TAG at SPL_UBOOT_COMMIT, cloned once into
 #               third_party/u-boot (or UBOOT_DIR), exported clean per build
-#   board files SPL_BOARD_DIR: defconfig, device tree, -u-boot.dtsi and the
-#               spl.config fragment merged over the defconfig
+#   board files SPL_BOARD_DIR: spl.config and optional defconfig and DTS
+#               overrides
 #   patches     SPL_PATCH_DIR/*.patch, applied in order
 #   DDR blob    SPL_DDR_BLOB from armbian/rkbin at RKBIN_COMMIT, SHA-256
 #               checked (or RKBIN_DIR with the file in it)
@@ -36,7 +35,7 @@ if [ -z "${SPL_DEFCONFIG:-}" ]; then
     exit 0
 fi
 : "${PLATFORM_NAME:?}" "${SPL_UBOOT_TAG:?}" "${SPL_UBOOT_COMMIT:?}" "${SPL_PATCH_DIR:?}"
-: "${SPL_BOARD_DIR:?}" "${SPL_DTS:?}" "${SPL_DDR_BLOB:?}" "${SPL_DDR_SHA256:?}"
+: "${SPL_BOARD_DIR:?}" "${SPL_DDR_BLOB:?}" "${SPL_DDR_SHA256:?}"
 
 RKBIN_COMMIT=98f106532c684c1741c10d027566bfd3662a4698   # armbian/rkbin
 UBOOT_URL="${UBOOT_URL:-https://github.com/u-boot/u-boot.git}"
@@ -66,9 +65,13 @@ git -C "$UBOOT_DIR" archive "$SPL_UBOOT_COMMIT" | tar -x -C "$SRC"
 ok "exported $SPL_UBOOT_COMMIT"
 
 BD="$ROOT/$SPL_BOARD_DIR"
-cp "$BD/$SPL_DEFCONFIG" "$SRC/configs/"
-cp "$BD/$SPL_DTS" "$SRC/dts/upstream/src/arm64/rockchip/"
-cp "$BD/${SPL_DTS%.dts}-u-boot.dtsi" "$SRC/arch/arm/dts/"
+if [ -f "$BD/$SPL_DEFCONFIG" ]; then
+    cp "$BD/$SPL_DEFCONFIG" "$SRC/configs/"
+fi
+if [ -n "${SPL_DTS:-}" ]; then
+    cp "$BD/$SPL_DTS" "$SRC/dts/upstream/src/arm64/rockchip/"
+    cp "$BD/${SPL_DTS%.dts}-u-boot.dtsi" "$SRC/arch/arm/dts/"
+fi
 # Any other .dtsi in the board directory is one the board DTS includes and
 # U-Boot's dts/upstream lacks (the CM5-IO's rk3576-armsom-cm5.dtsi).
 for f in "$BD"/*.dtsi; do
@@ -125,14 +128,43 @@ make "${MAKE_ARGS[@]}" -j"$(nproc)" \
     || die "build failed, see $LOG"
 
 IDB="$WORK/build/idbloader.img"
-[ -f "$IDB" ] || die "no idbloader.img, see $LOG"
-[ "$(head -c 4 "$IDB")" = "RKNS" ] || die "idbloader.img does not start with RKNS"
+if [ "${SPL_RK3576_SD_BOOST:-0}" = 1 ]; then
+    step "Adding RK3576 BootROM SD boost"
+    # Same Rockchip inputs and IDB format as Armbian's RK3576 spl-blobs path.
+    # U-Boot's normal idbloader image omits FlashBoost.
+    while read -r digest path; do
+        mkdir -p "$WORK/rkbin/$(dirname "$path")"
+        if [ -n "${RKBIN_TOOLS_DIR:-}" ]; then
+            cp "$RKBIN_TOOLS_DIR/$path" "$WORK/rkbin/$path"
+        else
+            curl -fsSL "https://raw.githubusercontent.com/armbian/rkbin/$RKBIN_COMMIT/$path" \
+                -o "$WORK/rkbin/$path" || die "could not fetch $path (set RKBIN_TOOLS_DIR for offline builds)"
+        fi
+        echo "$digest  $WORK/rkbin/$path" | sha256sum -c --quiet - || die "$path: SHA-256 mismatch"
+    done <<'EOF'
+5f33eb26bfcb098096d0fea5261b56fe523f3666354b4f4c8c29134f9caf89d0 rk35/RK3576MINIALL.ini
+c07aa38c1b816d53e1c2635577356a75627f29667dd9e1133d44dd4b00fd17f6 rk35/rk3576_boost_v1.02.bin
+1ccac7349056bd68f72d93b2ad717e82ce1ec67b3f8c69fd3f10e60be58c7be2 rk35/rk3576_usbplug_v1.03.bin
+30c5ae87038b77117fa27fb4c39d697e835492386f96f9553f57f343cee9f4dc tools/boot_merger
+EOF
+    chmod +x "$WORK/rkbin/tools/boot_merger"
+    sed -e 's|=bin/rk35/|=rkbin/rk35/|' \
+        -e "s|rkbin/rk35/rk3576_ddr_.*\.bin|${DDR##*/}|" \
+        -e 's|^FlashBoot=.*|FlashBoot=build/spl/u-boot-spl.bin|' \
+        -e 's|^IDB_PATH=.*|IDB_PATH=idbloader-sd-boost.img|' \
+        "$WORK/rkbin/rk35/RK3576MINIALL.ini" > "$WORK/rk3576.ini"
+    (cd "$WORK" && rkbin/tools/boot_merger rk3576.ini) >> "$LOG" 2>&1 \
+        || die "boot_merger failed (requires x86-64), see $LOG"
+    IDB="$WORK/idbloader-sd-boost.img"
+fi
+[ -f "$IDB" ] || die "no ${IDB##*/}, see $LOG"
+[ "$(head -c 4 "$IDB")" = "RKNS" ] || die "${IDB##*/} does not start with RKNS"
 SPL_VER="$(strings -n 20 "$IDB" | grep -o 'U-Boot SPL [0-9][^ ]*' | head -1 || true)"
 if grep -qx 'CONFIG_SPL_ROCKCHIP_ARMBIAN_ONCE=y' "$WORK/build/.config"; then
     grep -qa 'ArmbianOnce/1' "$IDB" || die "SPL_ROCKCHIP_ARMBIAN_ONCE is on but its tag is not in the SPL"
 fi
 
-cp "$IDB" "$OUTDIR/idbloader.img"
+cp "$IDB" "$OUTDIR/${IDB##*/}"
 cp "$WORK/build/.config" "$OUTDIR/spl.config"
-ok "$OUTDIR/idbloader.img  ($(stat -c%s "$IDB") bytes, ${SPL_VER:-no version string})"
+ok "$OUTDIR/${IDB##*/}  ($(stat -c%s "$IDB") bytes, ${SPL_VER:-no version string})"
 echo "  next: scripts/package.sh $BOARD"

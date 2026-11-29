@@ -17,6 +17,9 @@
 [Includes.common]
   Include
 
+[LibraryClasses]
+  Rk3576Sai1Lib|Include/Library/Rk3576Sai1Lib.h
+
 [Guids.common]
   gRK3576TokenSpaceGuid = { 0x7a3e1f2c, 0x9b4d, 0x4e8a, { 0xb1, 0xc5, 0x2f, 0x6d, 0x8e, 0x0a, 0x3c, 0x7b } }
   gRK3576DxeFormSetGuid = { 0x8b4f2e3d, 0xac5e, 0x4f9b, { 0xc2, 0xd6, 0x3e, 0x7e, 0x9f, 0x1b, 0x4d, 0x8c } }
@@ -293,6 +296,11 @@
   # present gets 3 s more to settle.  0 turns both off: on a board whose
   # firmware does not power the port, or whose DRD0 is a plain USB-A port.
   gRK3576TokenSpaceGuid.PcdUsbCDeviceWaitMs|5000|UINT32|0x00010703
+
+  # The board enables USB-C VBUS only after DRD0 initializes and validates
+  # the attached sink again before turning on its SuperSpeed port.
+  gRK3576TokenSpaceGuid.PcdUsbCGuardedHandoff|FALSE|BOOLEAN|0x0001070C
+  gRK3576TokenSpaceGuid.PcdUsbCLateAttachTest|FALSE|BOOLEAN|0x0001070D
 
   # TRUE: mark the USB-A VBUS regulators of the device tree handed to the
   # OS always-on, also in a tree loaded from the boot partition.  For a

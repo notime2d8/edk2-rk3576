@@ -162,20 +162,28 @@ ok "FIT image: $((FIT_SIZE / 1024)) KB"
 # 2026.07-rc3.  That made the comparison invalid, and on the display path specifically,
 # because the SPL is what leaves DCLK_VOP0 set up.
 IDBLOCK=""
-for cand in "$OUTDIR/idbloader.img" \
-            ${IDBLOCK_OVERRIDE:+"$ROOT/$IDBLOCK_OVERRIDE"} \
-            "$ROOT/binaries/idblock_mainline.bin"; do
-    [ -f "$cand" ] && IDBLOCK="$cand" && break
-done
-[ -n "$IDBLOCK" ] || die "no idblock (SPL) found"
+if [ "${SPL_RK3576_SD_BOOST:-0}" = 1 ]; then
+    IDBLOCK="$OUTDIR/idbloader-sd-boost.img"
+    [ -f "$IDBLOCK" ] || die "run scripts/build-spl.sh $BOARD to build the SD-boost idblock"
+else
+    for cand in "$OUTDIR/idbloader.img" \
+                ${IDBLOCK_OVERRIDE:+"$ROOT/$IDBLOCK_OVERRIDE"} \
+                "$ROOT/binaries/idblock_mainline.bin"; do
+        [ -f "$cand" ] && IDBLOCK="$cand" && break
+    done
+    [ -n "$IDBLOCK" ] || die "no idblock (SPL) found"
 
+    if [ -n "${IDBLOCK_OVERRIDE:-}" ] && [ "$IDBLOCK" != "$ROOT/$IDBLOCK_OVERRIDE" ] \
+       && [ "$IDBLOCK" = "$ROOT/binaries/idblock_mainline.bin" ]; then
+        warn "$BOARD pins $IDBLOCK_OVERRIDE but it is missing; falling back to the"
+        warn "generic SPL.  Anything you compare this image against is not a control."
+    fi
+fi
+if [ "$BOOT_MEDIUM" = sdcard ]; then
+    [ "$(stat -c%s "$IDBLOCK")" -le $((0x800000 - 0x8000)) ] || die "idblock overlaps FIT"
+fi
 SPL_VER="$(strings -n 20 "$IDBLOCK" | grep -o 'U-Boot SPL [0-9][^ ]*' | head -1 || true)"
 info "idblock: ${IDBLOCK##*/}  (${SPL_VER:-no version string})"
-if [ -n "${IDBLOCK_OVERRIDE:-}" ] && [ "$IDBLOCK" != "$ROOT/$IDBLOCK_OVERRIDE" ] \
-   && [ "$IDBLOCK" = "$ROOT/binaries/idblock_mainline.bin" ]; then
-    warn "$BOARD pins $IDBLOCK_OVERRIDE but it is missing; falling back to the"
-    warn "generic SPL.  Anything you compare this image against is not a control."
-fi
 
 step "Writing $OUT_IMG"
 

@@ -19,6 +19,7 @@
   devicetree/mainline/upstream/src/arm64/rockchip
 
 [Protocols]
+  gRockchipUsbCParkProtocolGuid = { 0x09fab5f3, 0xbcb9, 0x4359, { 0xb2, 0x4e, 0x81, 0x30, 0xf9, 0xc7, 0x71, 0x06 } }
   gUniNorFlashProtocolGuid = { 0x86F305EA, 0xDFAC, 0x4A6B, { 0x92, 0x77, 0x47, 0x31, 0x2E, 0xCE, 0x42, 0xA } }
   gRockchipI2cDemoProtocolGuid = { 0x71954bda, 0x60d3, 0x4ef8, { 0x8e, 0x3c, 0x0e, 0x33, 0x9f, 0x3b, 0xc2, 0x2b } }
   gRk860xRegulatorProtocolGuid = { 0xb9ef9018, 0x2096, 0x4bf5, { 0x94, 0xb2, 0x70, 0x32, 0xb9, 0xa9, 0xa4, 0x29 } }
@@ -235,6 +236,8 @@
   gRK3588TokenSpaceGuid.PcdDisplayForceOutputDefault|FALSE|BOOLEAN|0x00010805
   gRK3588TokenSpaceGuid.PcdDisplayDuplicateOutputDefault|FALSE|BOOLEAN|0x00010806
   gRK3588TokenSpaceGuid.PcdDisplayRotationDefault|0|UINT16|0x00010807
+  gRK3588TokenSpaceGuid.PcdRotateNativeBootLogo|FALSE|BOOLEAN|0x0001080B
+  gRK3588TokenSpaceGuid.PcdHdmiRequireLiveHpd|FALSE|BOOLEAN|0x0001080C
   gRK3588TokenSpaceGuid.PcdHdmiSignalingModeDefault|0|UINT8|0x00010808
 
   #

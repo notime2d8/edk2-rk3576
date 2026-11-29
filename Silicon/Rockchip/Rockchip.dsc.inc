@@ -649,8 +649,10 @@ FspiLib|Silicon/Rockchip/Library/FspiLib/FspiLib.inf
   #
   # I2C Bus & Devices
   #
+!if $(RK_I2C_ENABLE) != FALSE
   MdeModulePkg/Bus/I2c/I2cDxe/I2cDxe.inf
   Silicon/Rockchip/Drivers/I2c/I2cDxe/I2cDxe.inf
+!endif
 !if $(RK_860X_REGULATOR_ENABLE) == TRUE
   Silicon/Rockchip/Drivers/I2c/Rk860xRegulatorDxe/Rk860xRegulatorDxe.inf
 !endif
@@ -688,6 +690,7 @@ FspiLib|Silicon/Rockchip/Library/FspiLib/FspiLib.inf
   #
   # USB Support
   #
+!if $(RK_USB_ENABLE) != FALSE
   MdeModulePkg/Bus/Pci/EhciDxe/EhciDxe.inf
   MdeModulePkg/Bus/Pci/XhciDxe/XhciDxe.inf {
     <LibraryClasses>
@@ -719,6 +722,7 @@ FspiLib|Silicon/Rockchip/Library/FspiLib/FspiLib.inf
   MdeModulePkg/Bus/Usb/UsbKbDxe/UsbKbDxe.inf
   MdeModulePkg/Bus/Usb/UsbMouseDxe/UsbMouseDxe.inf
   MdeModulePkg/Bus/Usb/UsbMouseAbsolutePointerDxe/UsbMouseAbsolutePointerDxe.inf
+!endif
 
   #
   # PCI Support

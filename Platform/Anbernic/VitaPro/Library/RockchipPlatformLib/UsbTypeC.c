@@ -1,0 +1,510 @@
+// SPDX-License-Identifier: BSD-2-Clause-Patent
+
+#include <Library/DebugLib.h>
+#include <Library/GpioLib.h>
+#include <Library/IoLib.h>
+#include <Library/MemoryAllocationLib.h>
+#include <Library/RockchipPlatformLib.h>
+#include <Library/TimerLib.h>
+#include <Library/UefiBootServicesTableLib.h>
+#include <Protocol/I2cMaster.h>
+#include <Protocol/RockchipI2cMasterProtocol.h>
+#include <Soc.h>
+
+#include "../../Include/VitaUsbPower.h"
+
+#define HUSB311_POWER_MONITOR 0x90
+#define HUSB311_MONITOR_ON    (BIT0 | BIT1)
+
+
+#define ATTACH_POLL_MS       10
+#define TCPC_INIT_TIMEOUT_MS 100
+#define ATTACH_DEBOUNCE_MS   120
+#define ATTACH_TIMEOUT_MS    250
+#define BOOST_TIMEOUT_MS     120
+
+#define CW221X_ADDRESS        0x64
+#define CW221X_CHIP_ID        0x00
+#define CW221X_EXPECTED_ID    0xA0
+#define CW221X_VCELL          0x02
+
+typedef struct {
+  UINTN                OperationCount;
+  EFI_I2C_OPERATION    Operation[2];
+} TYPE_C_I2C_REQUEST;
+
+STATIC EFI_I2C_MASTER_PROTOCOL  *mI2c;
+STATIC EFI_EVENT                mCableEvent;
+STATIC USB_TYPEC_ORIENTATION    mOrientation;
+STATIC UINTN                    mWatchdogPolls;
+
+VOID
+EFIAPI
+I2cIomux (
+  UINT32 Id
+  )
+{
+  if (Id == 0) {
+    // Synaptics touch on I2C0 M1. Select GPLL/6, matching the ACPI bclk.
+    MmioWrite32 (PMU1CRU_BASE + 0x318, (BIT7 | BIT8) << 16);
+    MmioWrite32 (PMU1CRU_BASE + 0x814, (BIT1 | BIT2) << 16);
+    GpioPinSetFunction (0, GPIO_PIN_PC1, 9);
+    GpioPinSetFunction (0, GPIO_PIN_PC2, 9);
+    return;
+  }
+
+  if (Id == 1) {
+    // RK806 on I2C1 M0, including when returning from a warm Linux boot.
+    GpioPinSetFunction (0, GPIO_PIN_PB2, 11);
+    GpioPinSetFunction (0, GPIO_PIN_PB3, 11);
+    MmioWrite32 (CRU_CLKSEL_CON (57), (BIT0 | BIT1) << 16);
+    MmioWrite32 (CRU_CLKGATE_CON (12), (BIT0 | BIT12) << 16);
+    return;
+  }
+
+  if (Id == 2) {
+    // ICM-42607-P on I2C2 M0. Use the same GPLL/6 clock as I2C0/I2C1.
+    GpioPinSetFunction (0, GPIO_PIN_PB7, 9);
+    GpioPinSetFunction (0, GPIO_PIN_PC0, 9);
+    MmioWrite32 (CRU_CLKSEL_CON (57), (BIT2 | BIT3) << 16);
+    MmioWrite32 (CRU_CLKGATE_CON (12), (BIT1 | BIT13) << 16);
+    return;
+  }
+
+  if (Id != VITA_POWER_I2C_BUS) {
+    return;
+  }
+
+  // I2C6 M3 uses GPIO4_C6/C7. The board has external pull-ups.
+  GpioPinSetFunction (4, GPIO_PIN_PC6, 11);
+  GpioPinSetFunction (4, GPIO_PIN_PC7, 11);
+  MmioWrite32 (0x2604A148, 0xF0000000);
+  MmioWrite32 (CRU_CLKSEL_CON (57), (BIT11 | BIT10) << 16); // 200 MHz
+  MmioWrite32 (CRU_CLKGATE_CON (12), BIT5 << 16);
+  MmioWrite32 (CRU_CLKGATE_CON (13), BIT1 << 16);
+}
+
+STATIC
+BOOLEAN
+ReadRegister (
+  IN  UINTN  Address,
+  IN  UINT8  Register,
+  OUT UINT8  *Value,
+  IN  UINTN  Length
+  )
+{
+  TYPE_C_I2C_REQUEST  Request = {
+    2, { { 0, 1, &Register }, { I2C_FLAG_READ, Length, Value } }
+  };
+
+  return !EFI_ERROR (mI2c->StartRequest (
+                          mI2c, Address, (EFI_I2C_REQUEST_PACKET *)&Request, NULL, NULL
+                          )) && (Request.Operation[1].LengthInBytes == Length);
+}
+
+STATIC
+BOOLEAN
+WriteRegister (
+  IN UINTN  Address,
+  IN UINT8  Register,
+  IN UINT8  Value
+  )
+{
+  UINT8                   Data[] = { Register, Value };
+  EFI_I2C_REQUEST_PACKET  Request = { 1, { { 0, sizeof (Data), Data } } };
+
+  return !EFI_ERROR (mI2c->StartRequest (mI2c, Address, &Request, NULL, NULL)) &&
+         (Request.Operation[0].LengthInBytes == sizeof (Data));
+}
+
+STATIC
+BOOLEAN
+UpdateRegister (
+  IN UINTN  Address,
+  IN UINT8  Register,
+  IN UINT8  Clear,
+  IN UINT8  Set
+  )
+{
+  UINT8  Value;
+
+  return ReadRegister (Address, Register, &Value, 1) &&
+         WriteRegister (Address, Register, (Value & ~Clear) | Set);
+}
+
+STATIC
+USB_TYPEC_ORIENTATION
+ReadOrientation (
+  VOID
+  )
+{
+  UINT8  Status;
+  UINT8  Cc1;
+  UINT8  Cc2;
+
+  if (!ReadRegister (HUSB311_ADDRESS, HUSB311_CC_STATUS, &Status, 1) ||
+      ((Status & (HUSB311_CC_LOOKING | HUSB311_CC_AS_SINK)) != 0))
+  {
+    return UsbTypeCOrientationUnknown;
+  }
+
+  // ROLE_CTRL is fixed to Rp while sampling. Accept one Rd, with either
+  // open or the cable's Ra on the other pin. Reject debug accessories.
+  Cc1 = Status & 3;
+  Cc2 = (Status >> 2) & 3;
+  if ((Cc1 == HUSB311_CC_RD) && (Cc2 < HUSB311_CC_RD)) {
+    return UsbTypeCOrientationNormal;
+  }
+
+  if ((Cc2 == HUSB311_CC_RD) && (Cc1 < HUSB311_CC_RD)) {
+    return UsbTypeCOrientationReverse;
+  }
+
+  return UsbTypeCOrientationUnknown;
+}
+
+STATIC
+BOOLEAN
+WaitForTcpc (
+  VOID
+  )
+{
+  UINTN  Elapsed;
+  UINT8  Power;
+
+  for (Elapsed = 0; Elapsed < TCPC_INIT_TIMEOUT_MS; Elapsed += ATTACH_POLL_MS) {
+    if (ReadRegister (HUSB311_ADDRESS, HUSB311_POWER_STATUS, &Power, 1) &&
+        ((Power & HUSB311_INITIALIZING) == 0))
+    {
+      return TRUE;
+    }
+
+    MicroSecondDelay (ATTACH_POLL_MS * 1000);
+  }
+
+  return FALSE;
+}
+
+STATIC
+BOOLEAN
+VbusIsUnpowered (
+  VOID
+  )
+{
+  UINT8  Power;
+  UINT8  Input;
+
+  // Check both the TCPC comparator and the charger's input detector.
+  return ReadRegister (HUSB311_ADDRESS, HUSB311_POWER_STATUS, &Power, 1) &&
+         ((Power & (HUSB311_MONITOR_READY | HUSB311_VBUS_PRESENT)) == BIT3) &&
+         ReadRegister (SGM41542_ADDRESS, SGM41542_INPUT_STATUS, &Input, 1) &&
+         ((Input & SGM41542_VBUS_GOOD) == 0);
+}
+
+STATIC
+USB_TYPEC_ORIENTATION
+WaitForSink (
+  VOID
+  )
+{
+  UINTN                   Elapsed;
+  UINTN                   StableMs;
+  USB_TYPEC_ORIENTATION   Previous;
+  USB_TYPEC_ORIENTATION   Current;
+
+  Previous = UsbTypeCOrientationUnknown;
+  StableMs = 0;
+  for (Elapsed = 0; Elapsed < ATTACH_TIMEOUT_MS; Elapsed += ATTACH_POLL_MS) {
+    MicroSecondDelay (ATTACH_POLL_MS * 1000);
+    if (!VbusIsUnpowered ()) {
+      DEBUG ((DEBUG_INFO, "Vita Pro USB-C: VBUS changed while waiting for a sink\n"));
+      break;
+    }
+
+    Current = ReadOrientation ();
+    if (Current != Previous) {
+      Previous = Current;
+      StableMs = 0;
+    } else if (Current != UsbTypeCOrientationUnknown) {
+      StableMs += ATTACH_POLL_MS;
+      if (StableMs >= ATTACH_DEBOUNCE_MS) {
+        return Current;
+      }
+    }
+  }
+
+  return UsbTypeCOrientationUnknown;
+}
+
+STATIC
+BOOLEAN
+UsbBoostIsOn (
+  VOID
+  )
+{
+  UINT8  Status;
+  UINT8  Power;
+
+  return ReadRegister (SGM41542_ADDRESS, SGM41542_STATUS, &Status, 1) &&
+         ((Status & SGM41542_BUS_STATE) == SGM41542_BUS_OTG) &&
+         ReadRegister (HUSB311_ADDRESS, HUSB311_POWER_STATUS, &Power, 1) &&
+         ((Power & (HUSB311_MONITOR_READY | HUSB311_VBUS_PRESENT)) == (BIT3 | BIT2));
+}
+
+STATIC
+BOOLEAN
+KickUsbBoostWatchdog (
+  VOID
+  )
+{
+  return UpdateRegister (SGM41542_ADDRESS, SGM41542_POWER, 0, SGM41542_KICK);
+}
+
+STATIC
+BOOLEAN
+StopUsbHost (
+  VOID
+  )
+{
+  mOrientation = UsbTypeCOrientationUnknown;
+  mWatchdogPolls = 0;
+  if (!UpdateRegister (SGM41542_ADDRESS, SGM41542_POWER, SGM41542_OTG_ENABLE | SGM41542_KICK, 0)) {
+    DEBUG ((DEBUG_ERROR, "Vita Pro USB-C: cannot clear OTG, waiting for watchdog\n"));
+    return FALSE;
+  }
+
+  return WriteRegister (HUSB311_ADDRESS, HUSB311_ROLE_CTRL, HUSB311_ROLE_RD);
+}
+
+STATIC
+VOID
+EFIAPI
+CheckUsbCable (
+  IN EFI_EVENT  Event,
+  IN VOID       *Context
+  )
+{
+  if (mOrientation == UsbTypeCOrientationUnknown) {
+    return;
+  }
+
+  if ((ReadOrientation () != mOrientation) || !UsbBoostIsOn ()) {
+    DEBUG ((DEBUG_INFO, "Vita Pro USB-C: sink detached or VBUS lost\n"));
+    StopUsbHost ();
+    return;
+  }
+
+  if (++mWatchdogPolls == 50) {
+    mWatchdogPolls = 0;
+    if (!KickUsbBoostWatchdog ()) {
+      StopUsbHost ();
+    }
+  }
+}
+
+VOID
+EFIAPI
+UsbPortPowerEnable (
+  VOID
+  )
+{
+  EFI_STATUS                    Status;
+  EFI_HANDLE                    *Handles;
+  UINTN                         Count;
+  UINTN                         Index;
+  ROCKCHIP_I2C_MASTER_PROTOCOL  *Bus;
+  UINT8                         Id[4];
+  USB_TYPEC_ORIENTATION         Orientation;
+  UINTN                         Elapsed;
+
+  if ((mOrientation != UsbTypeCOrientationUnknown) &&
+      (UsbTypeCGetOrientation (0) != UsbTypeCOrientationUnknown))
+  {
+    return;
+  }
+
+  Status = gBS->LocateHandleBuffer (ByProtocol, &gRockchipI2cMasterProtocolGuid, NULL, &Count, &Handles);
+  if (EFI_ERROR (Status)) {
+    return;
+  }
+
+  for (Index = 0; Index < Count; Index++) {
+    Status = gBS->HandleProtocol (Handles[Index], &gRockchipI2cMasterProtocolGuid, (VOID **)&Bus);
+    if (!EFI_ERROR (Status) && (Bus->Bus == VITA_POWER_I2C_BUS)) {
+      Status = gBS->HandleProtocol (Handles[Index], &gEfiI2cMasterProtocolGuid, (VOID **)&mI2c);
+      if (!EFI_ERROR (Status)) {
+        break;
+      }
+    }
+  }
+
+  FreePool (Handles);
+  if (mI2c != NULL) {
+    // Sample the gauge before handing off to the OS. Keep its profile and
+    // operating mode under the control of the existing battery firmware.
+    if (ReadRegister (CW221X_ADDRESS, CW221X_CHIP_ID, Id, 1) &&
+        (Id[0] == CW221X_EXPECTED_ID) &&
+        ReadRegister (CW221X_ADDRESS, CW221X_VCELL, Id, sizeof (Id)))
+    {
+      DEBUG ((DEBUG_INFO, "Vita Pro battery: CW221x, %u mV, raw SOC %u%%\n",
+        (((UINT32)Id[0] << 8) | Id[1]) * 5 / 16, (UINT32)Id[2]));
+    } else {
+      DEBUG ((DEBUG_INFO, "Vita Pro battery: CW221x did not return telemetry\n"));
+    }
+  }
+
+  if ((mI2c == NULL) ||
+      !ReadRegister (HUSB311_ADDRESS, HUSB311_ID, Id, sizeof (Id)) ||
+      (Id[0] != 0x99) || (Id[1] != 0x2E) || (Id[2] != 0x11) || (Id[3] != 0x03))
+  {
+    DEBUG ((DEBUG_ERROR, "Vita Pro USB-C: HUSB311 did not identify on I2C6\n"));
+    return;
+  }
+
+  if (!ReadRegister (SGM41542_ADDRESS, SGM41542_PART_ID, Id, 1) ||
+      ((Id[0] & SGM41542_PART_MASK) != SGM41542_PART_VALUE))
+  {
+    DEBUG ((DEBUG_ERROR, "Vita Pro USB-C: SGM41542 did not identify on I2C6\n"));
+    return;
+  }
+
+  // Cancel a previous OS's boost request on warm reboot. Leave the port
+  // as a sink if VBUS is already driven by a charger or host.
+  if (!WaitForTcpc () ||
+      !StopUsbHost () ||
+      !UpdateRegister (HUSB311_ADDRESS, HUSB311_POWER_MONITOR, 0, HUSB311_MONITOR_ON))
+  {
+    DEBUG ((DEBUG_ERROR, "Vita Pro USB-C: could not initialize VBUS detection\n"));
+    return;
+  }
+
+  MicroSecondDelay (20000);
+  if (!VbusIsUnpowered ()) {
+    DEBUG ((DEBUG_INFO, "Vita Pro USB-C: VBUS active or unavailable, staying in sink mode\n"));
+    return;
+  }
+
+  if (!UpdateRegister (HUSB311_ADDRESS, HUSB311_POWER_CTRL, BIT0, 0) ||
+      !WriteRegister (HUSB311_ADDRESS, HUSB311_ROLE_CTRL, HUSB311_ROLE_RP))
+  {
+    StopUsbHost ();
+    return;
+  }
+
+  Orientation = WaitForSink ();
+  if (Orientation == UsbTypeCOrientationUnknown) {
+    DEBUG ((DEBUG_INFO, "Vita Pro USB-C: no stable sink detected\n"));
+    StopUsbHost ();
+    return;
+  }
+
+  if (!UpdateRegister (HUSB311_ADDRESS, HUSB311_TCPC_CTRL, HUSB311_PLUG_REVERSE,
+                       (Orientation == UsbTypeCOrientationReverse) ? HUSB311_PLUG_REVERSE : 0) ||
+      !WriteRegister (HUSB311_ADDRESS, HUSB311_ROLE_CTRL,
+                      (Orientation == UsbTypeCOrientationNormal) ? HUSB311_ROLE_CC1 : HUSB311_ROLE_CC2))
+  {
+    DEBUG ((DEBUG_ERROR, "Vita Pro USB-C: could not select the active CC pin\n"));
+    StopUsbHost ();
+    return;
+  }
+
+  MicroSecondDelay (ATTACH_POLL_MS * 1000);
+  if ((ReadOrientation () != Orientation) || !VbusIsUnpowered () ||
+      !UpdateRegister (SGM41542_ADDRESS, SGM41542_VOLTAGE, SGM41542_BOOST_MASK, SGM41542_BOOST_5V) ||
+      !UpdateRegister (SGM41542_ADDRESS, SGM41542_TIMER, SGM41542_WATCHDOG, SGM41542_WATCHDOG) ||
+      !UpdateRegister (SGM41542_ADDRESS, SGM41542_POWER, 0, SGM41542_OTG_ENABLE | SGM41542_KICK))
+  {
+    DEBUG ((DEBUG_ERROR, "Vita Pro USB-C: sink changed or boost setup failed\n"));
+    StopUsbHost ();
+    return;
+  }
+
+  for (Elapsed = 0; Elapsed < BOOST_TIMEOUT_MS; Elapsed += ATTACH_POLL_MS) {
+    MicroSecondDelay (ATTACH_POLL_MS * 1000);
+    if (ReadOrientation () != Orientation) {
+      break;
+    }
+    if (UsbBoostIsOn ()) {
+      mOrientation = Orientation;
+      break;
+    }
+  }
+
+  if (mOrientation == UsbTypeCOrientationUnknown) {
+    DEBUG ((DEBUG_ERROR, "Vita Pro USB-C: 5 V boost did not come up on CC%u\n", Orientation));
+    StopUsbHost ();
+    return;
+  }
+
+  if (mCableEvent == NULL) {
+    Status = gBS->CreateEvent (EVT_TIMER | EVT_NOTIFY_SIGNAL, TPL_CALLBACK, CheckUsbCable, NULL, &mCableEvent);
+    if (!EFI_ERROR (Status)) {
+      Status = gBS->SetTimer (mCableEvent, TimerPeriodic, 200 * 10000);
+      if (EFI_ERROR (Status)) {
+        gBS->CloseEvent (mCableEvent);
+        mCableEvent = NULL;
+      }
+    }
+  }
+
+  if (mCableEvent == NULL) {
+    StopUsbHost ();
+  } else {
+    DEBUG ((DEBUG_INFO, "Vita Pro USB-C: 5 V host power on CC%u\n", Orientation));
+  }
+}
+
+USB_TYPEC_ORIENTATION
+EFIAPI
+UsbTypeCGetOrientation (
+  IN UINT32  Port
+  )
+{
+  if ((Port != 0) || (mOrientation == UsbTypeCOrientationUnknown)) {
+    return UsbTypeCOrientationUnknown;
+  }
+
+  // Refresh the hardware timeout for the OS handoff. Firmware timers stop
+  // at ExitBootServices, so VBUS expires unless a port driver takes over.
+  if ((ReadOrientation () != mOrientation) || !UsbBoostIsOn () || !KickUsbBoostWatchdog ()) {
+    StopUsbHost ();
+  }
+
+  return mOrientation;
+}
+
+EFI_STATUS
+EFIAPI
+UsbTypeCDpAltModeEnter (
+  IN  UINT32              Port,
+  OUT USB_TYPEC_DP_STATE  *State
+  )
+{
+  return EFI_UNSUPPORTED;
+}
+
+VOID
+EFIAPI
+Usb2PhyResume (
+  VOID
+  )
+{
+  // The port uses USB2 PHY0. Follow the RK3576 USB2 PHY reset and tuning
+  // sequence used by the other boards, leaving USB2 PHY1 alone.
+  MmioWrite32 (CRU_CLKGATE_CON (47), 0xFFFF0000);
+  MmioWrite32 (USB2PHY0_BASE + 0x10, 0x20000000);
+
+  MmioWrite32 (CRU_SOFTRST_CON (28), 0x00010001);
+  MicroSecondDelay (10);
+  MmioWrite32 (CRU_SOFTRST_CON (28), 0x00010000);
+  MicroSecondDelay (150);
+
+  MmioWrite32 (USB2PHY0_BASE + 0x0C, 0x0F000900);
+  MmioWrite32 (USB2PHY0_BASE + 0x10, 0x00180010);
+  MmioWrite32 (USB2PHY0_BASE, 0x01FF0000);
+
+  MmioWrite32 (CRU_SOFTRST_CON (28), 0x00010001);
+  MicroSecondDelay (10);
+  MmioWrite32 (CRU_SOFTRST_CON (28), 0x00010000);
+  MicroSecondDelay (2000);
+}

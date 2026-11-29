@@ -20,7 +20,6 @@
 
 [Sources]
   RockchipPlatformLib.c
-  Rock4dAudio.c
   Rock4dPin40.c
 
 [Packages]
@@ -31,6 +30,7 @@
   Silicon/Rockchip/RK3576/RK3576.dec
 
 [LibraryClasses]
+  Rk3576Sai1Lib
   BaseLib
   DebugLib
   IoLib

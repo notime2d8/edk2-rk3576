@@ -14,6 +14,7 @@
 #include <Protocol/I2c.h>
 #include <Protocol/RockchipI2cMasterProtocol.h>
 
+#include <Library/SynchronizationLib.h>
 #include <Library/TimerLib.h>
 #include <Library/BaseLib.h>
 #include <Library/IoLib.h>
@@ -606,16 +607,19 @@ I2cStartEnable (
   I2cWrite (I2cMasterContext, I2C_IEN, I2C_STARTIEN);
   I2cWrite (I2cMasterContext, I2C_CON, I2C_CON_EN | I2C_CON_START | Con |I2cMasterContext->Config);
 
-  while (Timeout--) {
+  // Timeout is unsigned: count down to zero and stop there, so that zero
+  // means the START was never sent.
+  while (Timeout > 0) {
     if (I2cRead (I2cMasterContext, I2C_IPD) & I2C_STARTIPD) {
       I2cWrite (I2cMasterContext, I2C_IPD, I2C_STARTIPD);
       break;
     }
 
     MicroSecondDelay (1);
+    Timeout--;
   }
 
-  if (Timeout <= 0) {
+  if (Timeout == 0) {
     DEBUG ((DEBUG_ERROR, "I2C Send Start Bit Timeout\n"));
     I2cShowRegs (I2cMasterContext);
     return EFI_TIMEOUT;
@@ -926,6 +930,7 @@ I2cStartRequest (
   UINTN               i;
   BOOLEAN             AtRuntime;
   EFI_TPL             Tpl;
+  UINTN               Wait;
 
   ASSERT (RequestPacket != NULL);
   ASSERT (I2cMasterContext != NULL);
@@ -939,22 +944,30 @@ I2cStartRequest (
 
   DEBUG ((DEBUG_VERBOSE, "I2cStartRequest.\n"));
 
-  if (!AtRuntime) {
-    // Disable (timer) interrupts.
-    Tpl = gBS->RaiseTPL (TPL_HIGH_LEVEL);
-  } else if (I2cMasterContext->RuntimeSupport) {
-    //
-    // TO-DO:
-    // Implement some synchronization mechanism between this code path
-    // and the HLOS I2C driver, to prevent a race condition.
-    //
-    // See: https://github.com/edk2-porting/edk2-rk3588/issues/70
-    //
-  }
-
   if ((Count > 2) || ((Count == 2) && (RequestPacket->Operation->Flags & I2C_FLAG_READ))) {
     DEBUG ((DEBUG_VERBOSE, "Not support more messages now, split them\n"));
     return EFI_INVALID_PARAMETER;
+  }
+
+  if (!AtRuntime) {
+    // Disable (timer) interrupts.
+    Tpl = gBS->RaiseTPL (TPL_HIGH_LEVEL);
+  } else {
+    if (!I2cMasterContext->RuntimeSupport) {
+      return EFI_UNSUPPORTED;
+    }
+
+    // RTC and telemetry runtime services may execute on different CPUs.
+    // Bound the wait even if a caller interrupted the current owner.
+    for (Wait = 0; InterlockedCompareExchange32 (&I2cMasterContext->RuntimeBusy, 0, 1) != 0; Wait++) {
+      if (Wait == 200) {
+        return EFI_NOT_READY;
+      }
+
+      MicroSecondDelay (10);
+    }
+
+    MemoryFence ();
   }
 
   for (i = 0; i < Count; i++) {
@@ -997,8 +1010,9 @@ I2cStartRequest (
 
   if (!AtRuntime) {
     gBS->RestoreTPL (Tpl);
-  } else if (I2cMasterContext->RuntimeSupport) {
-    // TO-DO: See above.
+  } else {
+    MemoryFence ();
+    InterlockedCompareExchange32 (&I2cMasterContext->RuntimeBusy, 1, 0);
   }
 
   //

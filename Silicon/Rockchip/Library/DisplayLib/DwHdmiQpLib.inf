@@ -37,6 +37,7 @@
   BaseMemoryLib
   RockchipDisplayLib
   MemoryAllocationLib
+  PcdLib
   PWMLib
   RockchipPlatformLib
   UefiLib
@@ -51,6 +52,7 @@
 
 [FixedPcd]
   gRK3588TokenSpaceGuid.PcdHdmiAudioPreset
+  gRK3588TokenSpaceGuid.PcdHdmiRequireLiveHpd
 
 [Pcd]
   gRK3588TokenSpaceGuid.PcdDisplayConnectorsMask

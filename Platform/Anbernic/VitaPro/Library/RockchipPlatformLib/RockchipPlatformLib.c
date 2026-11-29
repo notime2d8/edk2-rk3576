@@ -1,0 +1,537 @@
+/** @file
+ *  Anbernic RG Vita Pro platform hooks.
+ *
+ *  Copyright (c) 2021, Rockchip Limited.
+ *  Copyright (c) 2023-2025, Mario Bălănică <mariobalanica02@gmail.com>
+ *  Copyright (c) 2026, Jiaxing Hu <gahing@gahingwoo.com>
+ *
+ *  SPDX-License-Identifier: BSD-2-Clause-Patent
+ **/
+
+#include <Library/DebugLib.h>
+#include <Library/GpioLib.h>
+#include <Library/IoLib.h>
+#include <Library/MemoryAllocationLib.h>
+#include <Library/PcdLib.h>
+#include <Library/Rk3576PwmLib.h>
+#include <Library/Rk3576Sai1Lib.h>
+#include <Library/RockchipPlatformLib.h>
+#include <Library/TimerLib.h>
+#include <Library/UefiBootServicesTableLib.h>
+#include <Protocol/I2cMaster.h>
+#include <Protocol/RockchipDsiPanel.h>
+#include <Protocol/RockchipI2cMasterProtocol.h>
+#include <Soc.h>
+#include <VarStoreData.h>
+
+VOID
+EFIAPI
+SdmmcIoMux (
+  VOID
+  )
+{
+  /* The board uses GPIO0_B6 to enable its 3.3 V SD supply. */
+  GpioPinWrite (0, GPIO_PIN_PB6, TRUE);
+  GpioPinSetDirection (0, GPIO_PIN_PB6, GPIO_PIN_OUTPUT);
+  GpioPinSetFunction (0, GPIO_PIN_PB6, 0);
+
+  MmioWrite32 (CRU_CLKGATE_CON (42), BIT16);
+  MmioWrite32 (CRU_CLKGATE_CON (43), BIT17 | BIT18);
+
+  GpioPinSetFunction (2, GPIO_PIN_PA0, 1);
+  GpioPinSetFunction (2, GPIO_PIN_PA1, 1);
+  GpioPinSetFunction (2, GPIO_PIN_PA2, 1);
+  GpioPinSetFunction (2, GPIO_PIN_PA3, 1);
+  GpioPinSetFunction (2, GPIO_PIN_PA4, 1);
+  GpioPinSetFunction (2, GPIO_PIN_PA5, 1);
+  GpioPinSetFunction (0, GPIO_PIN_PA7, 1);
+  MicroSecondDelay (5000);
+}
+
+VOID
+EFIAPI
+SdhciEmmcIoMux (
+  VOID
+  )
+{
+  UINT32  Pin;
+
+  // NVM bus clocks and the eMMC core, bus, block and timer clocks.
+  MmioWrite32 (CRU_CLKGATE_CON (33), (BIT0 | BIT1 | BIT8 | BIT9 |
+                                    BIT10 | BIT11 | BIT12) << 16);
+
+  // GPIO1_A0..A7 are the data bus. GPIO1_B0..B3 are CMD, CLK, STRB and RSTN.
+  for (Pin = GPIO_PIN_PA0; Pin <= GPIO_PIN_PB3; Pin++) {
+    GpioPinSetFunction (1, Pin, 1);
+  }
+}
+
+/* TD4310 power, reset and video timing from the Linux Vita Pro panel driver. */
+STATIC UINT8  mPanelInit[] = {
+  0x05, 50, 1, 0x11,   // DCS Exit Sleep Mode
+  0x05, 50, 1, 0x29,   // DCS Set Display On
+};
+
+STATIC
+VOID
+SetGpioOutput (
+  IN UINT32   Bank,
+  IN UINT32   Pin,
+  IN BOOLEAN  Level
+  )
+{
+  GpioPinWrite (Bank, Pin, Level);
+  GpioPinSetDirection (Bank, Pin, GPIO_PIN_OUTPUT);
+  GpioPinSetFunction (Bank, Pin, 0);
+}
+
+STATIC
+VOID
+ConfigureTf2 (
+  VOID
+  )
+{
+  UINT8  Pin;
+
+  // TF2 shares TF1's card supply. Its separate I/O supply stays at 3.3 V.
+  SetGpioOutput (0, GPIO_PIN_PB4, TRUE);
+
+  // Select the 24 MHz parent and open the card and bus clocks.
+  MmioWrite32 (CRU_CLKSEL_CON (104), (0xFFU << 16) | BIT7);
+  MmioWrite32 (CRU_CLKGATE_CON (42), (BIT11 | BIT12) << 16);
+  MmioWrite32 (CRU_SOFTRST_CON (42), (BIT11 | BIT12) << 16);
+
+  // SDMMC1 M0: D0..D3, CMD, CLK, then card detect.
+  for (Pin = GPIO_PIN_PB4; Pin <= GPIO_PIN_PC1; Pin++) {
+    GpioPinSetFunction (1, Pin, 2);
+    GpioPinSetPull (1, Pin, GPIO_PIN_PULL_UP);
+  }
+
+  GpioPinSetFunction (1, GPIO_PIN_PC3, 2);
+  GpioPinSetPull (1, GPIO_PIN_PC3, GPIO_PIN_PULL_UP);
+}
+
+STATIC
+VOID
+ConfigureGamepad (
+  VOID
+  )
+{
+  STATIC CONST UINT8  ExtraPins[] = { GPIO_PIN_PD3, GPIO_PIN_PD6, GPIO_PIN_PD7 };
+  UINT8               Pin;
+  UINTN               Index;
+
+  // GPIO3_A7 through C4 are the menu, D-pad, face and shoulder inputs.
+  for (Pin = GPIO_PIN_PA7; Pin <= GPIO_PIN_PC4; Pin++) {
+    GpioPinSetFunction (3, Pin, 0);
+    GpioPinSetDirection (3, Pin, GPIO_PIN_INPUT);
+    GpioPinSetPull (3, Pin, GPIO_PIN_PULL_UP);
+  }
+
+  for (Index = 0; Index < ARRAY_SIZE (ExtraPins); Index++) {
+    Pin = ExtraPins[Index];
+    GpioPinSetFunction (3, Pin, 0);
+    GpioPinSetDirection (3, Pin, GPIO_PIN_INPUT);
+    GpioPinSetPull (3, Pin, GPIO_PIN_PULL_UP);
+  }
+
+  // SPI1 M2, using GPLL/6 and the dedicated CS0 pin.
+  MmioWrite32 (CRU_CLKSEL_CON (71), (BIT0 | BIT1) << 16);
+  MmioWrite32 (CRU_CLKGATE_CON (15), BIT14 << 16);
+  MmioWrite32 (CRU_CLKGATE_CON (16), BIT3 << 16);
+  for (Pin = GPIO_PIN_PC5; Pin <= GPIO_PIN_PD0; Pin++) {
+    GpioPinSetFunction (3, Pin, 10);
+  }
+
+  SetGpioOutput (0, GPIO_PIN_PD3, TRUE); // Stick MCU enable.
+}
+
+#ifdef VITA_HDMI_NLDO3_TEST
+
+#define RK806_CHIP_NAME_REG      0x5A
+#define RK806_POWER_EN3          0x03
+#define RK806_NLDO3_ON_VSEL      0x45
+#define RK806_NLDO3_ENABLE       BIT2
+#define RK806_NLDO3_WRITE_MASK   BIT6
+#define RK806_NLDO3_TEST_SEL     0x1B // 500000 uV + 27 * 12500 uV
+
+STATIC
+EFI_I2C_MASTER_PROTOCOL *
+FindHdmiPmicBus (
+  VOID
+  )
+{
+  EFI_HANDLE                    *Handles;
+  UINTN                         Count;
+  UINTN                         Index;
+  EFI_I2C_MASTER_PROTOCOL       *Master;
+  ROCKCHIP_I2C_MASTER_PROTOCOL  *Rockchip;
+
+  if (EFI_ERROR (gBS->LocateHandleBuffer (
+                        ByProtocol, &gRockchipI2cMasterProtocolGuid, NULL, &Count, &Handles
+                        ))) {
+    return NULL;
+  }
+
+  Master = NULL;
+  for (Index = 0; Index < Count; Index++) {
+    if (!EFI_ERROR (gBS->HandleProtocol (
+                          Handles[Index], &gRockchipI2cMasterProtocolGuid, (VOID **)&Rockchip
+                          )) &&
+        (Rockchip->Bus == FixedPcdGet8 (PcdRk806I2cBus)) &&
+        !EFI_ERROR (gBS->HandleProtocol (
+                          Handles[Index], &gEfiI2cMasterProtocolGuid, (VOID **)&Master
+                          ))) {
+      break;
+    }
+  }
+
+  FreePool (Handles);
+  return Master;
+}
+
+STATIC
+BOOLEAN
+ReadHdmiPmic (
+  IN  EFI_I2C_MASTER_PROTOCOL  *Master,
+  IN  UINT8                    Register,
+  OUT UINT8                    *Value,
+  IN  UINTN                    Length
+  )
+{
+  struct {
+    UINTN                OperationCount;
+    EFI_I2C_OPERATION    Operation[2];
+  } Request = { 2, { { 0, 1, &Register }, { I2C_FLAG_READ, Length, Value } } };
+
+  return !EFI_ERROR (Master->StartRequest (
+                               Master, FixedPcdGet8 (PcdRk806I2cAddress),
+                               (EFI_I2C_REQUEST_PACKET *)&Request, NULL, NULL
+                               )) && (Request.Operation[1].LengthInBytes == Length);
+}
+
+STATIC
+BOOLEAN
+WriteHdmiPmic (
+  IN EFI_I2C_MASTER_PROTOCOL  *Master,
+  IN UINT8                    Register,
+  IN UINT8                    Value
+  )
+{
+  UINT8                   Data[] = { Register, Value };
+  EFI_I2C_REQUEST_PACKET  Request = { 1, { { 0, sizeof (Data), Data } } };
+
+  return !EFI_ERROR (Master->StartRequest (
+                               Master, FixedPcdGet8 (PcdRk806I2cAddress), &Request, NULL, NULL
+                               )) && (Request.Operation[0].LengthInBytes == sizeof (Data));
+}
+
+STATIC
+VOID
+ConfigureHdmiRailForTest (
+  VOID
+  )
+{
+  EFI_I2C_MASTER_PROTOCOL  *Master;
+  UINT8                    Chip[2];
+  UINT8                    OriginalSelector;
+  UINT8                    Power;
+  UINT8                    Selector;
+  BOOLEAN                  WasEnabled;
+
+  Master = FindHdmiPmicBus ();
+  if ((Master == NULL) ||
+      !ReadHdmiPmic (Master, RK806_CHIP_NAME_REG, Chip, sizeof (Chip)) ||
+      (Chip[0] != 0x80) || ((Chip[1] & 0xF0) != 0x60) ||
+      !ReadHdmiPmic (Master, RK806_NLDO3_ON_VSEL, &OriginalSelector, 1) ||
+      !ReadHdmiPmic (Master, RK806_POWER_EN3, &Power, 1)) {
+    DEBUG ((DEBUG_ERROR, "Vita Pro HDMI: unable to identify RK806 or read NLDO3\n"));
+    return;
+  }
+
+  WasEnabled = (Power & RK806_NLDO3_ENABLE) != 0;
+  if ((OriginalSelector != RK806_NLDO3_TEST_SEL) &&
+      (!WriteHdmiPmic (Master, RK806_NLDO3_ON_VSEL, RK806_NLDO3_TEST_SEL) ||
+       !ReadHdmiPmic (Master, RK806_NLDO3_ON_VSEL, &Selector, 1) ||
+       (Selector != RK806_NLDO3_TEST_SEL))) {
+    WriteHdmiPmic (Master, RK806_NLDO3_ON_VSEL, OriginalSelector);
+    DEBUG ((DEBUG_ERROR, "Vita Pro HDMI: NLDO3 voltage readback failed\n"));
+    return;
+  }
+
+  if (!WasEnabled &&
+      (!WriteHdmiPmic (Master, RK806_POWER_EN3, RK806_NLDO3_ENABLE | RK806_NLDO3_WRITE_MASK) ||
+       !ReadHdmiPmic (Master, RK806_POWER_EN3, &Power, 1) ||
+       ((Power & RK806_NLDO3_ENABLE) == 0))) {
+    WriteHdmiPmic (Master, RK806_POWER_EN3, RK806_NLDO3_WRITE_MASK);
+    if (OriginalSelector != RK806_NLDO3_TEST_SEL) {
+      WriteHdmiPmic (Master, RK806_NLDO3_ON_VSEL, OriginalSelector);
+    }
+
+    DEBUG ((DEBUG_ERROR, "Vita Pro HDMI: NLDO3 enable readback failed\n"));
+    return;
+  }
+
+  MicroSecondDelay (1000);
+  DEBUG ((DEBUG_INFO, "Vita Pro HDMI: RK806 NLDO3 enabled at 837500 uV (previous selector 0x%02x)\n",
+          OriginalSelector));
+}
+
+#endif
+
+VOID
+EFIAPI
+HdmiTxIomux (
+  IN UINT32  Id
+  )
+{
+  if (Id != 0) {
+    return;
+  }
+
+#ifdef VITA_HDMI_NLDO3_TEST
+  ConfigureHdmiRailForTest ();
+#endif
+
+  // RK3576 VOP, VP and VO0 clocks, including the VO0 power-domain handshake.
+  MmioWrite32 (CRU_CLKGATE_CON (61), 0x3F0D0000);
+  MmioWrite32 (CRU_CLKGATE_CON (62), 0x00030000);
+  MmioWrite32 (CRU_CLKGATE_CON (63), 0x700B0000);
+  MmioWrite32 (CRU_CLKGATE_CON (64), 0x03800000);
+
+  // HDMI hot-plug detection, HDPTX APB and the PHY's PMU root clock.
+  MmioWrite32 (PMU1CRU_BASE + 0x800, BIT1 << 16);
+  MmioWrite32 (PMU1CRU_BASE + 0x804, BIT13 << 16);
+  MmioWrite32 (PMU1CRU_BASE + 0x814, BIT0 << 16);
+
+  // Enable HDPTX analog bias and bandgap before releasing the transmitter.
+  MmioWrite32 (0x26032000, ((BIT6 | BIT5) << 16) | (BIT6 | BIT5));
+  MicroSecondDelay (100);
+  MmioWrite32 (CRU_SOFTRST_CON (64), BIT9 << 16);
+  MmioWrite32 (CRU_SOFTRST_CON (75), BIT1 << 16);
+  MmioWrite32 (PMU1CRU_BASE + 0xA04, BIT13 << 16);
+  MicroSecondDelay (5000);
+}
+
+VOID
+EFIAPI
+PcieIoInit (
+  UINT32  Segment
+  )
+{
+  if (Segment == 0) {
+    SetGpioOutput (2, GPIO_PIN_PB4, FALSE); // Hold PERST# low.
+    SetGpioOutput (0, GPIO_PIN_PC6, FALSE); // WLAN enable.
+    SetGpioOutput (1, GPIO_PIN_PD2, FALSE); // WLAN 3.3 V.
+  }
+}
+
+VOID
+EFIAPI
+PciePowerEn (
+  UINT32   Segment,
+  BOOLEAN  Enable
+  )
+{
+  if (Segment == 0) {
+    if (Enable) {
+      GpioPinWrite (1, GPIO_PIN_PD2, TRUE);
+      MicroSecondDelay (10000);
+      GpioPinWrite (0, GPIO_PIN_PC6, TRUE);
+    } else {
+      GpioPinWrite (0, GPIO_PIN_PC6, FALSE);
+      GpioPinWrite (1, GPIO_PIN_PD2, FALSE);
+    }
+  }
+}
+
+VOID
+EFIAPI
+PciePeReset (
+  UINT32   Segment,
+  BOOLEAN  Enable
+  )
+{
+  if (Segment == 0) {
+    GpioPinWrite (2, GPIO_PIN_PB4, !Enable);
+  }
+}
+
+STATIC
+EFI_STATUS
+EFIAPI
+PreparePanel (
+  IN ROCKCHIP_DSI_PANEL_PROTOCOL  *Panel
+  )
+{
+  EFI_STATUS  Status;
+  UINT32      Percent;
+
+  SetGpioOutput (0, GPIO_PIN_PB0, TRUE);   // LCD VDD
+  SetGpioOutput (0, GPIO_PIN_PD0, FALSE);  // Touch reset, active low
+  SetGpioOutput (0, GPIO_PIN_PB1, TRUE);   // LCD enable
+  MicroSecondDelay (120000);
+  SetGpioOutput (0, GPIO_PIN_PB5, FALSE);  // active-low reset
+  MicroSecondDelay (10000);
+  GpioPinWrite (0, GPIO_PIN_PB5, TRUE);
+  MicroSecondDelay (220000);
+  GpioPinWrite (0, GPIO_PIN_PD0, TRUE);
+
+  // PWM1 channel 3, GPIO2_C4 function 13, 25 us period in the Vita Pro DTS.
+  Percent = MIN (MAX (PcdGet8 (PcdDisplayBrightness), 10), 100);
+  Status  = Rk3576PwmStart (1, 3, 25000, 250 * Percent, FALSE);
+  if (EFI_ERROR (Status)) {
+    SetGpioOutput (2, GPIO_PIN_PC4, TRUE);
+    Panel->BacklightPercent = 0;
+  } else {
+    GpioPinSetFunction (2, GPIO_PIN_PC4, 13);
+    Panel->BacklightPercent = (UINT8)Percent;
+  }
+  return EFI_SUCCESS;
+}
+
+STATIC ROCKCHIP_DSI_PANEL_PROTOCOL  mPanel = {
+  .DsiId              = 0,
+  .DsiLanes           = 4,
+  .DsiFlags           = MIPI_DSI_MODE_VIDEO | MIPI_DSI_MODE_VIDEO_BURST |
+                        MIPI_DSI_MODE_LPM | MIPI_DSI_MODE_EOT_PACKET |
+                        MIPI_DSI_CLOCK_NON_CONTINUOUS,
+  .DsiFormat          = MIPI_DSI_FMT_RGB888,
+  .InitSequence       = mPanelInit,
+  .InitSequenceLength = sizeof (mPanelInit),
+  .NativeMode         = {
+    .OscFreq     = 140020,
+    .HActive     = 1080,
+    .HFrontPorch = 50,
+    .HSync       = 4,
+    .HBackPorch  = 50,
+    .VActive     = 1920,
+    .VFrontPorch = 15,
+    .VSync       = 4,
+    .VBackPorch  = 32,
+  },
+  .Prepare            = PreparePanel,
+  .Rotation           = 270,
+};
+
+VOID
+EFIAPI
+PlatformEarlyInit (
+  VOID
+  )
+{
+  EFI_HANDLE  Handle;
+  EFI_STATUS  Status;
+
+  /* Change the SPL's amber indicator to green once EDK2 reaches DXE. */
+  MmioWrite32 (CRU_CLKGATE_CON (18), BIT19 | BIT20);
+  SetGpioOutput (3, GPIO_PIN_PA4, FALSE);
+  SetGpioOutput (3, GPIO_PIN_PA5, TRUE);
+  SetGpioOutput (3, GPIO_PIN_PA6, FALSE);
+
+  ConfigureTf2 ();
+  ConfigureGamepad ();
+  I2cIomux (0);
+  I2cIomux (2);
+
+  // Touch shares the LCD supply. Power it even when HDMI skips PreparePanel.
+  SetGpioOutput (0, GPIO_PIN_PD0, FALSE);
+  SetGpioOutput (0, GPIO_PIN_PB0, TRUE);
+  MicroSecondDelay (120000);
+  GpioPinWrite (0, GPIO_PIN_PD0, TRUE);
+
+  // RK806 INT is active low on GPIO0_A6. The Windows driver programs
+  // and acknowledges the PMIC interrupt over I2C1.
+  GpioPinSetFunction (0, GPIO_PIN_PA6, 0);
+  GpioPinSetDirection (0, GPIO_PIN_PA6, GPIO_PIN_INPUT);
+  GpioPinSetPull (0, GPIO_PIN_PA6, GPIO_PIN_PULL_UP);
+
+  GpioPinSetFunction (3, GPIO_PIN_PD1, 0);
+  GpioPinSetFunction (3, GPIO_PIN_PD2, 0);
+  GpioPinSetDirection (3, GPIO_PIN_PD1, GPIO_PIN_INPUT);
+  GpioPinSetDirection (3, GPIO_PIN_PD2, GPIO_PIN_INPUT);
+  GpioPinSetPull (3, GPIO_PIN_PD1, GPIO_PIN_PULL_UP);
+  GpioPinSetPull (3, GPIO_PIN_PD2, GPIO_PIN_PULL_UP);
+
+  if (FixedPcdGetBool (PcdAnalogAudioPreset)) {
+    Rk3576Sai1Init ();
+    GpioPinSetFunction (4, GPIO_PIN_PA4, 0);
+    GpioPinSetDirection (4, GPIO_PIN_PA4, GPIO_PIN_INPUT);
+    GpioPinSetPull (4, GPIO_PIN_PA4, GPIO_PIN_PULL_UP);
+    SetGpioOutput (0, GPIO_PIN_PC3, FALSE); // Keep the headphone amp off until the codec driver starts.
+  }
+
+  Handle = NULL;
+  Status = gBS->InstallMultipleProtocolInterfaces (
+                  &Handle,
+                  &gRockchipDsiPanelProtocolGuid,
+                  &mPanel,
+                  NULL
+                  );
+  if (EFI_ERROR (Status)) {
+    DEBUG ((DEBUG_WARN, "Vita Pro: unable to register the LCD panel: %r\n", Status));
+  }
+}
+
+CONST EFI_GUID *
+EFIAPI
+PlatformGetDtbFileGuid (
+  IN UINT32  CompatMode
+  )
+{
+  STATIC CONST EFI_GUID  MainlineDtb = {
+    0x75905180, 0xb33f, 0x4c76, { 0x83, 0x15, 0xbd, 0xa5, 0xd6, 0x50, 0x91, 0x8c }
+  };
+
+  return CompatMode == FDT_COMPAT_MODE_MAINLINE ? &MainlineDtb : NULL;
+}
+
+EFI_STATUS
+EFIAPI
+PlatformSdioWifiInit (
+  VOID
+  )
+{
+  return EFI_UNSUPPORTED;
+}
+
+CONST PIN40_CONFIG *
+EFIAPI
+PlatformGetPin40Config (
+  VOID
+  )
+{
+  return NULL;
+}
+
+VOID
+EFIAPI
+PlatformInitLeds (
+  VOID
+  )
+{
+}
+
+VOID
+EFIAPI
+PlatformSetStatusLed (
+  IN BOOLEAN  Enable
+  )
+{
+}
+
+VOID
+EFIAPI
+PwmFanIoSetup (
+  VOID
+  )
+{
+}
+
+VOID
+EFIAPI
+PwmFanSetSpeed (
+  IN UINT32  Percentage
+  )
+{
+}

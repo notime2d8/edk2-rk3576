@@ -192,6 +192,8 @@
   SerialPortLib|Silicon/Rockchip/Library/Dw8250SerialPortLib/Dw8250SerialPortLib.inf
 
 [LibraryClasses.common]
+  Rk3576Sai1Lib|Silicon/Rockchip/RK3576/Library/Rk3576Sai1Lib/Rk3576Sai1Lib.inf
+
   # Custom reset handler
   ResetSystemLib|Silicon/Rockchip/RK3576/Library/ResetSystemLib/ResetSystemLib.inf
 

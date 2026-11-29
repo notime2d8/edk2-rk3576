@@ -1,0 +1,45 @@
+# SPDX-License-Identifier: BSD-2-Clause-Patent
+
+[Defines]
+  INF_VERSION = 0x00010019
+  BASE_NAME   = VitaBatteryRuntimeDxe
+  FILE_GUID   = 84a54164-c292-482f-a844-c98a71cce991
+  MODULE_TYPE = DXE_RUNTIME_DRIVER
+  ENTRY_POINT = BatteryRuntimeInitialize
+
+[Sources]
+  BatteryRuntimeDxe.c
+
+[Packages]
+  MdePkg/MdePkg.dec
+  Silicon/Rockchip/RockchipPkg.dec
+  Silicon/Rockchip/RK3576/RK3576.dec
+
+[LibraryClasses]
+  BaseLib
+  BaseMemoryLib
+  DebugLib
+  PcdLib
+  SynchronizationLib
+  TimerLib
+  UefiBootServicesTableLib
+  UefiDriverEntryPoint
+  UefiLib
+  UefiRuntimeLib
+  UefiRuntimeServicesTableLib
+
+[FixedPcd]
+  gRK3576TokenSpaceGuid.PcdUsbCLateAttachTest
+
+[Guids]
+  gEfiEventVirtualAddressChangeGuid
+
+[Protocols]
+  gRockchipUsbCParkProtocolGuid ## PRODUCES
+  gEfiI2cMasterProtocolGuid
+  gEfiVariableArchProtocolGuid
+  gExitBootServicesOsNotifyProtocolGuid
+  gRockchipI2cMasterProtocolGuid
+
+[Depex]
+  gEfiVariableArchProtocolGuid AND gExitBootServicesOsNotifyProtocolGuid

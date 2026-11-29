@@ -25,6 +25,7 @@
 #include <Protocol/RockchipDsiPanel.h>
 
 #include "LcdGraphicsOutputDxe.h"
+#include "LcdBootLogo.h"
 
 STATIC EFI_CPU_ARCH_PROTOCOL  *mCpu;
 
@@ -235,6 +236,10 @@ PrepareDisplays (
 
     if (Connector->Preinit != NULL) {
       Status = Connector->Preinit (Connector, DisplayState);
+      if (Status == EFI_NOT_FOUND) {
+        goto DiscardState;
+      }
+
       if (EFI_ERROR (Status)) {
         ASSERT_EFI_ERROR (Status);
         goto DiscardState;
@@ -927,8 +932,10 @@ LcdGraphicsStartImage (
   OUT CHAR16      **ExitData  OPTIONAL
   )
 {
-  EFI_STATUS  Status;
-  BOOLEAN     Ended = FALSE;
+  EFI_STATUS     Status;
+  BOOLEAN        Ended = FALSE;
+  UINT16         Rotation;
+  LCD_BOOT_LOGO  Logo = { 0 };
 
   if ((mLcdInstance != NULL) && !mRotationEnded &&
       (mLcdInstance->Gop.Mode->Mode < mLcdInstance->Gop.Mode->MaxMode) &&
@@ -936,8 +943,13 @@ LcdGraphicsStartImage (
       LcdGraphicsImageWantsNativeScan (ImageHandle))
   {
     DEBUG ((DEBUG_INFO, "%a: rotation off for the image being started\n", __func__));
+    Rotation = LcdGraphicsEffectiveRotation ();
     mRotationEnded = TRUE;
     LcdGraphicsApplyRotation ();
+    if (FixedPcdGetBool (PcdRotateNativeBootLogo) && mPrimaryIsDsi) {
+      LcdDrawNativeBootLogo (&mLcdInstance->Gop, Rotation, &Logo);
+    }
+
     Ended = TRUE;
   }
 
@@ -945,6 +957,10 @@ LcdGraphicsStartImage (
 
   if (Ended) {
     DEBUG ((DEBUG_INFO, "%a: image returned (%r), rotation back on\n", __func__, Status));
+    if (FixedPcdGetBool (PcdRotateNativeBootLogo)) {
+      LcdRestoreBootLogo (&Logo);
+    }
+
     mRotationEnded = FALSE;
     LcdGraphicsApplyRotation ();
   }

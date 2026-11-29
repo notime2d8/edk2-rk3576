@@ -1,0 +1,42 @@
+# SPDX-License-Identifier: BSD-2-Clause-Patent
+
+[Defines]
+  INF_VERSION    = 0x0001001A
+  BASE_NAME      = VitaProPlatformLib
+  FILE_GUID      = b3d87841-6ce9-46cd-84d6-9feb3b0cd4ff
+  MODULE_TYPE    = BASE
+  VERSION_STRING = 1.0
+  LIBRARY_CLASS  = RockchipPlatformLib
+
+[Sources]
+  RockchipPlatformLib.c
+  UsbTypeC.c
+
+[Packages]
+  MdePkg/MdePkg.dec
+  Silicon/Rockchip/RockchipPkg.dec
+  Silicon/Rockchip/RK3576/RK3576.dec
+
+[LibraryClasses]
+  GpioLib
+  IoLib
+  MemoryAllocationLib
+  TimerLib
+  PcdLib
+  Rk3576PwmLib
+  Rk3576Sai1Lib
+  DebugLib
+  UefiBootServicesTableLib
+
+[Pcd]
+  gRK3576TokenSpaceGuid.PcdDisplayBrightness
+
+[FixedPcd]
+  gRK3576TokenSpaceGuid.PcdAnalogAudioPreset
+  gRK3576TokenSpaceGuid.PcdRk806I2cAddress
+  gRK3576TokenSpaceGuid.PcdRk806I2cBus
+
+[Protocols]
+  gRockchipDsiPanelProtocolGuid  ## PRODUCES
+  gRockchipI2cMasterProtocolGuid ## CONSUMES
+  gEfiI2cMasterProtocolGuid      ## CONSUMES

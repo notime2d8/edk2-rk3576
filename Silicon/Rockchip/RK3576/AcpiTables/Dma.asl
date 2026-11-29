@@ -49,6 +49,7 @@
     })
   }
 
+#ifndef BOARD_DMA0_ONLY
   Device (DMA1)
   {
     Name (_HID, "ARMH0330")
@@ -112,3 +113,4 @@
       }
     })
   }
+#endif

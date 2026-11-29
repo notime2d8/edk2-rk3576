@@ -22,6 +22,7 @@
 
 #include <Protocol/OhciDeviceProtocol.h>
 #include <Protocol/Usb2HostController.h>
+#include <Protocol/RockchipUsbCPark.h>
 
 #include <VarStoreData.h>
 #include "UsbHcd.h"
@@ -30,7 +31,36 @@
 // The "USB-C DisplayPort" setup option (PcdUsbcDp), read at EndOfDxe when
 // the variable store is up; ExitBootServices uses the cached value.
 //
-STATIC UINT8  mUsbcDp;
+STATIC UINT8                  mUsbcDp;
+STATIC BOOLEAN                mUsbCInitialized;
+STATIC USB_TYPEC_ORIENTATION       mUsbCInitialOrientation;
+STATIC ROCKCHIP_USB_C_PARK_PROTOCOL  *mUsbCPark;
+STATIC BOOLEAN                      mUsbCParked;
+STATIC BOOLEAN                      mUsbCParkedFlipped;
+
+#define RK3576_USB_DRD0_BASE         0x23000000UL
+#define RK3576_USB_GRF_USB3OTG0_CON1  0x2601E030UL
+#define RK3576_USB3OTG0_U3_PORT_EN    0x1100U
+#define RK3576_USB3OTG0_U3_PORT_DIS   0x0188U
+
+STATIC
+BOOLEAN
+Rk3576UsbDpPhyUsb3Init (
+  IN USB_TYPEC_ORIENTATION  Orientation,
+  IN BOOLEAN                DpLanes
+  );
+
+STATIC
+BOOLEAN
+ParkUsbCPhy (
+  VOID
+  );
+
+STATIC
+BOOLEAN
+ParkedUsbCPipeReady (
+  VOID
+  );
 
 STATIC
 VOID
@@ -492,6 +522,8 @@ UsbEndOfDxeCallback (
   UINT32      EhciControllerAddr;
   UINT32      OhciControllerAddr;
   UINT32      Index;
+  BOOLEAN     GuardedUsbC;
+  BOOLEAN     SsEnabled;
 
   gBS->CloseEvent (Event);
 
@@ -513,7 +545,9 @@ UsbEndOfDxeCallback (
   /* Enable USB PHYs */
   Usb2PhyResume ();
 
-  UsbPortPowerEnable ();
+  if (!FixedPcdGetBool (PcdUsbCGuardedHandoff)) {
+    UsbPortPowerEnable ();
+  }
 
   /* Register USB3 controllers.
    *
@@ -538,8 +572,33 @@ UsbEndOfDxeCallback (
      *     SS+HS when PcdComboPhy1Mode == COMBO_PHY_MODE_USB3 (default).
      *     HS-only when combphy1 is configured for PCIe or SATA (HII setting).
      */
-    BOOLEAN  SsEnabled = (XhciControllerAddr == 0x23400000U) &&
-                         (PcdGet32 (PcdComboPhy1Mode) == COMBO_PHY_MODE_USB3);
+    GuardedUsbC = FixedPcdGetBool (PcdUsbCGuardedHandoff) && (XhciControllerAddr == 0x23000000U);
+    SsEnabled   = (XhciControllerAddr == 0x23400000U) &&
+                  (PcdGet32 (PcdComboPhy1Mode) == COMBO_PHY_MODE_USB3);
+    if (GuardedUsbC) {
+      // Keep DRD0 on the USB2 clock until the PHY matches a powered cable.
+      MmioWrite32 (RK3576_USB_GRF_USB3OTG0_CON1,
+                   (0xFFFFU << 16) | RK3576_USB3OTG0_U3_PORT_DIS);
+      UsbPortPowerEnable ();
+      mUsbCInitialOrientation = UsbTypeCGetOrientation (0);
+      if (mUsbCInitialOrientation != UsbTypeCOrientationUnknown) {
+        SsEnabled = Rk3576UsbDpPhyUsb3Init (mUsbCInitialOrientation, FALSE) &&
+                    (UsbTypeCGetOrientation (0) == mUsbCInitialOrientation);
+      } else if (FixedPcdGetBool (PcdUsbCLateAttachTest)) {
+        mUsbCParked = ParkUsbCPhy ();
+        SsEnabled   = mUsbCParked;
+      }
+
+      if (SsEnabled) {
+        MmioWrite32 (RK3576_USB_GRF_USB3OTG0_CON1,
+                     (0xFFFFU << 16) | RK3576_USB3OTG0_U3_PORT_EN);
+        // The PIPE PHY is live now. Clear a SUSPHY setting from a warm boot.
+        MmioAnd32 (XhciControllerAddr + DWC3_REG_OFFSET + 0x1C0,
+                   ~(UINT32)DWC3_GUSB3PIPECTL_SUSPHY);
+      } else {
+        mUsbCInitialOrientation = UsbTypeCOrientationUnknown;
+      }
+    }
 
     Print (L"XHCI: init DWC3 @ 0x%08x (%s) ... ",
            XhciControllerAddr, SsEnabled ? L"SS+HS" : L"HS-only");
@@ -551,10 +610,37 @@ UsbEndOfDxeCallback (
       Print (L"FAILED (%r)\n", Status);
       DEBUG ((DEBUG_ERROR, "XHCI: DWC3 @ 0x%08x init failed: %r\n",
         XhciControllerAddr, Status));
+      if (GuardedUsbC) {
+        mUsbCParked = FALSE;
+        MmioWrite32 (RK3576_USB_GRF_USB3OTG0_CON1,
+                     (0xFFFFU << 16) | RK3576_USB3OTG0_U3_PORT_DIS);
+        continue;
+      }
     } else {
       XhciSetBeatBurstLength ((UINTN)XhciControllerAddr);
+      if (GuardedUsbC) {
+        mUsbCInitialized = TRUE;
+        if (SsEnabled) {
+          // DRD0 needs receiver detection in P3; the quirk is for DRD1.
+          MmioAnd32 (XhciControllerAddr + DWC3_REG_OFFSET + 0x1C0,
+                     ~(UINT32)DWC3_GUSB3PIPECTL_DISRXDETINP3);
+        }
+      }
       Print (L"OK\n");
       DEBUG ((DEBUG_INFO, "XHCI: DWC3 @ 0x%08x init OK\n", XhciControllerAddr));
+      if (mUsbCParked && GuardedUsbC) {
+        if (!ParkedUsbCPipeReady ()) {
+          mUsbCParked      = FALSE;
+          mUsbCInitialized = FALSE;
+          MmioWrite32 (RK3576_USB_GRF_USB3OTG0_CON1,
+                       (0xFFFFU << 16) | RK3576_USB3OTG0_U3_PORT_DIS);
+        }
+
+        // ACPI will hand the parked controller to Windows. Avoid EFI
+        // USB enumeration and diagnostic PORTSC accesses on this path.
+        continue;
+      }
+
       DumpXhciPortsc ((UINTN)XhciControllerAddr);
     }
 
@@ -841,6 +927,15 @@ UsbReadyToBootCallback (
 
   gBS->CloseEvent (Event);
 
+  if (FixedPcdGetBool (PcdUsbCGuardedHandoff)) {
+    if (!mUsbCInitialized || mUsbCParked) {
+      return;
+    }
+
+    // Give an adapter connected after EndOfDxe one more chance before boot.
+    UsbPortPowerEnable ();
+  }
+
   DEBUG ((DEBUG_WARN, "\n[USB-RTB] === ReadyToBoot USB diagnostics ===\n"));
 
   /* 1. Count EFI_USB2_HC_PROTOCOL handles */
@@ -939,15 +1034,10 @@ UsbReadyToBootCallback (
  * With 0x1100 the capability reads "port 2, count 1", MaxPorts = 2, and it is
  * live (no controller reset needed).
  *
- * Written at ExitBootServices rather than at init: UEFI runs DRD0 HS-only
- * because the USBDP PHY is never initialised here, and that path works with
- * the port disabled. Measured on CM5-IO, 2026-10-01: with this written after
- * UEFI's USB init, Windows started XHC0 and enumerated a device on the USB-C
- * port. The SS port has no PHY behind it, so nothing will train at 5 Gb/s on
- * it; Linux rewrites this register itself from its usbdp driver.
+ * Vita Pro enables the port before the core starts if the PHY locks with
+ * a cable already attached. Other boards and the late-attach path configure
+ * it during the OS handoff.
  */
-#define RK3576_USB_GRF_USB3OTG0_CON1  0x2601E030UL
-#define RK3576_USB3OTG0_U3_PORT_EN    0x1100U
 
 /*
  * The USB3 half of the RK3576 USB/DP combo PHY (the PHY behind DRD0's U3
@@ -1118,11 +1208,11 @@ Rk3576UsbDpPhyUsb3InitOnce (
   MmioWrite32 (RK3576_PMU1CRU_SOFTRST_CON01, HIWORD (UDPHY_RST_CMN | UDPHY_RST_LANE, 0));
 
   // Step 6: LCPLL lock. Mainline allows 100 ms; here locks have been
-  // measured at 200 us, 48.8 ms and 99.6 ms, the last a hair under that
-  // limit, so a failure at 100 ms may just be a slow lock. Allow 1 s and
-  // log the time it took. The RX CDR lock mainline also polls needs a link
-  // partner and only ever logs, so it is not waited for here.
-  for (Index = 0; Index < 5000; Index++) {
+  // measured at 200 us, 48.8 ms and 99.6 ms. Leave extra time for slow
+  // locks. On Vita Pro return within 200 ms to recheck the powered cable
+  // before another attempt; the cable timer cannot run during this poll.
+  // The RX CDR lock also needs a link partner, so it is not required here.
+  for (Index = 0; Index < (FixedPcdGetBool (PcdUsbCGuardedHandoff) ? 1000U : 5000U); Index++) {
     Val = MmioRead32 (RK3576_UDPHY_PMA + CMN_ANA_LCPLL_DONE_OFFSET);
     if (((Val & CMN_ANA_LCPLL_AFC_DONE) != 0) && ((Val & CMN_ANA_LCPLL_LOCK_DONE) != 0)) {
       DEBUG ((DEBUG_INFO, "UsbDpPhy: USB3 LCPLL locked (0x%02x) after %u us, %a\n",
@@ -1136,6 +1226,84 @@ Rk3576UsbDpPhyUsb3InitOnce (
   DEBUG ((DEBUG_ERROR, "UsbDpPhy: USB3 LCPLL did not lock (0x%02x), %a\n",
           Val, Flip ? "flipped" : "unflipped"));
   return FALSE;
+}
+
+STATIC
+BOOLEAN
+ParkUsbCPhy (
+  VOID
+  )
+{
+  EFI_STATUS  Status;
+  UINTN       Attempt;
+
+  Status = gBS->LocateProtocol (&gRockchipUsbCParkProtocolGuid, NULL, (VOID **)&mUsbCPark);
+  if (EFI_ERROR (Status) || !mUsbCPark->CanPark ()) {
+    return FALSE;
+  }
+
+  for (Attempt = 0; Attempt < 2; Attempt++) {
+    if (!mUsbCPark->CanPark ()) {
+      return FALSE;
+    }
+
+    if (Rk3576UsbDpPhyUsb3InitOnce (Attempt != 0, FALSE)) {
+      mUsbCParkedFlipped = Attempt != 0;
+      return mUsbCPark->CanPark ();
+    }
+  }
+
+  return FALSE;
+}
+
+STATIC
+BOOLEAN
+ParkedUsbCPipeReady (
+  VOID
+  )
+{
+  UINT32  Gctl;
+  UINT32  PipeControl;
+  UINT32  Lock;
+
+  if ((MmioRead32 (RK3576_USB_GRF_USB3OTG0_CON1) & 0xFFFF) != RK3576_USB3OTG0_U3_PORT_EN) {
+    return FALSE;
+  }
+
+  Lock = MmioRead32 (RK3576_UDPHY_PMA + CMN_ANA_LCPLL_DONE_OFFSET);
+  if ((Lock & (CMN_ANA_LCPLL_AFC_DONE | CMN_ANA_LCPLL_LOCK_DONE)) !=
+      (CMN_ANA_LCPLL_AFC_DONE | CMN_ANA_LCPLL_LOCK_DONE))
+  {
+    return FALSE;
+  }
+
+  Gctl        = MmioRead32 (RK3576_USB_DRD0_BASE + 0xC110);
+  PipeControl = MmioRead32 (RK3576_USB_DRD0_BASE + 0xC2C0);
+  return ((Gctl & DWC3_GCTL_PRTCAPDIR (DWC3_GCTL_PRTCAP_OTG)) ==
+          DWC3_GCTL_PRTCAPDIR (DWC3_GCTL_PRTCAP_HOST)) &&
+         ((PipeControl & DWC3_GUSB3PIPECTL_PHYSOFTRST) == 0) &&
+         ((MmioRead32 (RK3576_USB_DRD0_BASE + 0x04) >> 24) == 2);
+}
+
+STATIC
+VOID
+HandoffParkedUsbC (
+  VOID
+  )
+{
+  if (ParkedUsbCPipeReady ()) {
+    MmioOr32 (RK3576_USB_DRD0_BASE + 0xC200, DWC3_GUSB2PHYCFG_SUSPHY);
+    MmioOr32 (RK3576_USB_DRD0_BASE + 0xC2C0, DWC3_GUSB3PIPECTL_SUSPHY);
+    if (ParkedUsbCPipeReady () && mUsbCPark->Handoff (mUsbCParkedFlipped)) {
+      DEBUG ((DEBUG_INFO, "UsbHcd: parked USB-C on CC%u with VBUS off\n", mUsbCParkedFlipped ? 2 : 1));
+      return;
+    }
+  }
+
+  // ACPI keeps XHC0 hidden whenever the parked PHY cannot be handed off.
+  MmioWrite32 (RK3576_USB_GRF_USB3OTG0_CON1,
+               (0xFFFFU << 16) | RK3576_USB3OTG0_U3_PORT_DIS);
+  DEBUG ((DEBUG_WARN, "UsbHcd: parked USB-C handoff failed, keeping XHC0 hidden\n"));
 }
 
 /**
@@ -1216,6 +1384,12 @@ Rk3576UsbDpPhyUsb3Init (
   // whichever locks.
   //
   for (Attempt = 1; Attempt <= 4; Attempt++) {
+    if (FixedPcdGetBool (PcdUsbCGuardedHandoff) &&
+        (UsbTypeCGetOrientation (0) != Orientation))
+    {
+      return FALSE;
+    }
+
     if (Orientation == UsbTypeCOrientationUnknown) {
       Flip = (Attempt % 2) == 0;
     } else {
@@ -1394,14 +1568,37 @@ UsbExitBootServicesCallback (
   UINTN                  Base;
   USB_TYPEC_ORIENTATION  Orientation;
   USB_TYPEC_DP_STATE     Dp;
+  BOOLEAN                ReusePhy;
 
-  //
-  // The U3 port only with its PHY running: an enabled SS port with nothing
-  // behind it is what made Windows take the synchronous external abort. If
-  // the PHY does not come up, leave the port disabled and let Windows fail
-  // XHC0 (code 10) rather than bugcheck.
-  //
+  ReusePhy = FALSE;
+  if (FixedPcdGetBool (PcdUsbCGuardedHandoff) && !mUsbCInitialized) {
+    return;
+  }
+
+  if (mUsbCParked) {
+    HandoffParkedUsbC ();
+    return;
+  }
+
   Orientation = UsbTypeCGetOrientation (0);
+  if (FixedPcdGetBool (PcdUsbCGuardedHandoff)) {
+    if ((Orientation != UsbTypeCOrientationUnknown) &&
+        (Orientation == mUsbCInitialOrientation))
+    {
+      ReusePhy = (MmioRead32 (RK3576_UDPHY_PMA + CMN_ANA_LCPLL_DONE_OFFSET) &
+                  (CMN_ANA_LCPLL_AFC_DONE | CMN_ANA_LCPLL_LOCK_DONE)) ==
+                 (CMN_ANA_LCPLL_AFC_DONE | CMN_ANA_LCPLL_LOCK_DONE);
+    }
+
+    if (!ReusePhy) {
+      MmioWrite32 (RK3576_USB_GRF_USB3OTG0_CON1,
+                   (0xFFFFU << 16) | RK3576_USB3OTG0_U3_PORT_DIS);
+    }
+
+    if (Orientation == UsbTypeCOrientationUnknown) {
+      return;
+    }
+  }
 
   //
   // DisplayPort Alt Mode (setup option, off by default): the board
@@ -1420,7 +1617,14 @@ UsbExitBootServicesCallback (
     }
   }
 
-  if (Rk3576UsbDpPhyUsb3Init (Orientation, Dp.Active)) {
+  if (!ReusePhy && Rk3576UsbDpPhyUsb3Init (Orientation, Dp.Active)) {
+    if (FixedPcdGetBool (PcdUsbCGuardedHandoff) &&
+        (UsbTypeCGetOrientation (0) != Orientation))
+    {
+      DEBUG ((DEBUG_WARN, "UsbHcd: USB-C detach during PHY bring-up, keeping XHC0 hidden\n"));
+      return;
+    }
+
     if (Dp.Active) {
       Rk3576UsbDpDpEnable (Orientation == UsbTypeCOrientationReverse, Dp.Hpd);
     }
@@ -1462,7 +1666,18 @@ UsbExitBootServicesCallback (
       MmioWrite32 (Pipe, Val);
     }
 
-    Rk3576UsbDpLogLink ();
+    if (!FixedPcdGetBool (PcdUsbCGuardedHandoff)) {
+      Rk3576UsbDpLogLink ();
+    }
+  }
+
+  if (FixedPcdGetBool (PcdUsbCGuardedHandoff) &&
+      (UsbTypeCGetOrientation (0) != Orientation))
+  {
+    DEBUG ((DEBUG_WARN, "UsbHcd: USB-C power or cable lost at handoff, keeping XHC0 hidden\n"));
+    MmioWrite32 (RK3576_USB_GRF_USB3OTG0_CON1,
+                 (0xFFFFU << 16) | RK3576_USB3OTG0_U3_PORT_DIS);
+    return;
   }
 
   //

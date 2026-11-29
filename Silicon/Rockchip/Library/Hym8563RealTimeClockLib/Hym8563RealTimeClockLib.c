@@ -595,6 +595,11 @@ LibGetTime (
 
   if (RtcUsable ()) {
     Status = RtcReadRegs (mI2cMaster, &Regs);
+    if (Status == EFI_NOT_READY) {
+      // A runtime telemetry transaction is still using the bus.
+      return EFI_DEVICE_ERROR;
+    }
+
     if (EFI_ERROR (Status)) {
       ReportFallback ("read failed", (UINTN)Status);
     } else if ((Regs.Ctl1 & (RTC_CTL1_TEST | RTC_CTL1_STOP)) != 0) {

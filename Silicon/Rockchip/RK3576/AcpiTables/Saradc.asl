@@ -61,6 +61,9 @@
 #ifndef BOARD_SARADC_JACK_DEBOUNCE_MS
 #define BOARD_SARADC_JACK_DEBOUNCE_MS 150
 #endif
+#ifndef BOARD_SARADC_POLL_MS
+#define BOARD_SARADC_POLL_MS          100
+#endif
 
   Device (ADC0) {
     Name (_HID, "RKCP0ADC")
@@ -76,7 +79,7 @@
       ToUUID ("daffd814-6eba-4d8c-8a91-bc9bbf4aa301"),
       Package () {
         Package () { "rockchip,vref-microvolt", BOARD_SARADC_VREF_UV },
-        Package () { "rockchip,poll-interval-ms", 100 },
+        Package () { "rockchip,poll-interval-ms", BOARD_SARADC_POLL_MS },
 #ifdef BOARD_SARADC_KEYS_CHANNEL
         Package () { "rockchip,adc-keys-channel", BOARD_SARADC_KEYS_CHANNEL },
         Package () { "rockchip,adc-keys-keyup-microvolt", BOARD_SARADC_KEYS_KEYUP_UV },
@@ -85,6 +88,12 @@
 #ifdef BOARD_SARADC_KEYS_HID_USAGE
         Package () { "rockchip,adc-keys-hid-usage", Package () { BOARD_SARADC_KEYS_HID_USAGE } },
 #endif
+#endif
+#ifdef BOARD_SARADC_AUX_CHANNEL
+        Package () { "rockchip,aux-key-channel", BOARD_SARADC_AUX_CHANNEL },
+        Package () { "rockchip,aux-keyup-microvolt", BOARD_SARADC_AUX_KEYUP_UV },
+        Package () { "rockchip,aux-key-press-microvolt", BOARD_SARADC_AUX_PRESS_UV },
+        Package () { "rockchip,aux-key-hid-usage", BOARD_SARADC_AUX_HID_USAGE },
 #endif
 #ifdef BOARD_SARADC_JACK_CHANNEL
         Package () { "rockchip,jack-channel", BOARD_SARADC_JACK_CHANNEL },

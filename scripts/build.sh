@@ -10,6 +10,9 @@
 # Usage:
 #   scripts/build.sh <board>          # boards/<board>.conf
 #   scripts/build.sh <board> clean    # wipe Build/ and Conf/ first
+#   scripts/build.sh vitapro hdmi    # build the experimental HDMI firmware
+#   scripts/build.sh vitapro hdmi-nldo3-test  # also test HDMI at 837.5 mV
+#   scripts/build.sh vitapro usb-late-attach-test  # legacy alias with a distinct build label
 #
 set -euo pipefail
 
@@ -95,11 +98,29 @@ if ! git -C "$ROOT" diff --quiet --ignore-submodules=all HEAD -- 2>/dev/null; th
   FW_REV="${FW_REV}-dirty"
 fi
 
+BUILD_OPTIONS=()
+if [ "$BOARD" = vitapro ]; then
+    case "${2:-}" in
+        usb-late-attach-test)
+            BUILD_OPTIONS=(-D VITA_USB_LATE_ATTACH_TEST=TRUE)
+            FW_REV="${FW_REV}-$2"
+            ;;
+        hdmi|hdmi-nldo3-test)
+            BUILD_OPTIONS=(-D RK_DW_HDMI_QP_ENABLE=TRUE)
+            FW_REV="${FW_REV}-$2"
+            ;;
+    esac
+    if [ "${2:-}" = hdmi-nldo3-test ]; then
+        BUILD_OPTIONS+=(-D VITA_HDMI_NLDO3_TEST=TRUE)
+    fi
+fi
+
 set +e
 build -s -n "$(nproc)" -a AARCH64 -t GCC \
       -p "$DSC_FILE" \
       -b RELEASE \
       -D FIRMWARE_VER="rk3576-${PLATFORM_NAME}-${FW_REV}" \
+      "${BUILD_OPTIONS[@]}" \
       2>&1 | tee "$LOG"
 rc="${PIPESTATUS[0]}"
 set -e

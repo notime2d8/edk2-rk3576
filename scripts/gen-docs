@@ -92,6 +92,7 @@ def boards():
             "dsc": dsc,
             "medium": c.get("BOOT_MEDIUM", "spi"),
             "emmc_bytes": int(c["EMMC_BYTES"]) if c.get("EMMC_BYTES") else None,
+            "build_only": c.get("BUILD_ONLY") == "1",
             "spl": "build-spl.sh, U-Boot " + c["SPL_UBOOT_TAG"] if c.get("SPL_DEFCONFIG")
                    else (c.get("IDBLOCK_OVERRIDE") or "binaries/idblock_mainline.bin"),
             "page": f"docs/boards/{key}.md",
@@ -241,7 +242,7 @@ ZH_NAMES = {"LCKFB TaishanPi 3M": "立创泰山派 3M", "TaishanPi 3M": "泰山�
 
 PHRASES = {
     "SPI NOR": "SPI NOR",
-    "eMMC or SD card": "eMMC 或 SD 卡",
+    "eMMC or SD card": "eMMC 或 SD 卡", "SD card": "SD 卡",
     "spi-image": "{mb} MB SPI NOR，从扇区 0 开始",
     "sdcard-image": "SD 卡（也可写到 eMMC，没有分区表）",
     "emmc-image": "eMMC，带分区表（p1 固件 {fw} MiB，p2 数据）",
@@ -297,6 +298,9 @@ def sec_boards(ctx):
     for b in boards():
         where = "SPI NOR" if b["medium"] == "spi" else "eMMC or SD card"
         imgs = ", ".join(f"`{n}`" for n, k in images(b) if k != "sfdisk")
+        if b["build_only"] and b["medium"] == "sdcard":
+            where = "SD card"
+            imgs = f"`{b['platform']}-sdcard.img`"
         rows.append([page_link(ctx, b), f"`{b['key']}`", tr(ctx["lang"], where), imgs])
     return table(ctx["lang"], ["Board", "Build", "Firmware on", "Images"], rows)
 
@@ -305,6 +309,8 @@ def sec_images(ctx):
     p = package_layout()
     rows = []
     for b in boards():
+        if b["build_only"]:
+            continue
         for n, k in images(b):
             what = {"spi": tr(ctx["lang"], "spi-image", mb=p["spi_mb"]),
                     "sdcard": tr(ctx["lang"], "sdcard-image"),

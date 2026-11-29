@@ -17,6 +17,7 @@
  *                              and Windows keeps the endpoint plugged.
  *    BOARD_CODEC_AMP_GPIO      optional: GPIO bank of the amplifier enable
  *    BOARD_CODEC_AMP_GPIO_PIN  its pin
+ *    BOARD_CODEC_AW87391_PAIR  optional: stereo speaker amps at 0x58/0x5B
  *    BOARD_CODEC_HPDET_ACTIVE_HIGH
  *                              optional: 1 if the jack-detect line is high
  *                              with a plug in (the default), 0 if low
@@ -84,6 +85,13 @@
         I2cSerialBusV2 (BOARD_CODEC_I2C_ADDR, ControllerInitiated, 100000,
           AddressingMode7Bit, BOARD_CODEC_I2C,
           0x00, ResourceConsumer, , Exclusive)
+#ifdef BOARD_CODEC_AW87391_PAIR
+        // Additional resources are consumed by the Vita Pro codec driver.
+        I2cSerialBusV2 (0x58, ControllerInitiated, 100000,
+          AddressingMode7Bit, BOARD_CODEC_I2C, 0, ResourceConsumer, , Exclusive)
+        I2cSerialBusV2 (0x5B, ControllerInitiated, 100000,
+          AddressingMode7Bit, BOARD_CODEC_I2C, 0, ResourceConsumer, , Exclusive)
+#endif
 #ifdef BOARD_CODEC_AMP_GPIO
         GpioIo (Exclusive, PullNone, 0, 0, IoRestrictionOutputOnly,
           BOARD_CODEC_AMP_GPIO, 0x00, ResourceConsumer) { BOARD_CODEC_AMP_GPIO_PIN }
@@ -117,6 +125,9 @@
 #endif
 #ifdef BOARD_CODEC_OUTPUT_ROUTE
         Package () { "rockchip,output-route", BOARD_CODEC_OUTPUT_ROUTE },
+#endif
+#ifdef BOARD_CODEC_AW87391_PAIR
+        Package () { "rockchip,aw87391-pair", 1 },
 #endif
 #ifdef BOARD_CODEC_INPUT_SELECT
         Package () { "rockchip,input-select", BOARD_CODEC_INPUT_SELECT },

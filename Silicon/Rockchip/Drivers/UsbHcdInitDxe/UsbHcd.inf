@@ -48,12 +48,15 @@
 
 [FixedPcd]
   gRK3576TokenSpaceGuid.PcdUsbCDeviceWaitMs
+  gRK3576TokenSpaceGuid.PcdUsbCGuardedHandoff
+  gRK3576TokenSpaceGuid.PcdUsbCLateAttachTest
 
 [Pcd]
   gRK3576TokenSpaceGuid.PcdComboPhy1Mode
   gRK3576TokenSpaceGuid.PcdUsbcDp
 
 [Protocols]
+  gRockchipUsbCParkProtocolGuid     ## CONSUMES
   gOhciDeviceProtocolGuid           ## PRODUCES
   gEfiUsb2HcProtocolGuid            ## CONSUMES
 

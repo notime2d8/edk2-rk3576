@@ -17,6 +17,7 @@
  **/
 #include "AcpiTables.h"
 
+#ifndef BOARD_SPI1_ONLY
 Device (SPI0)
 {
   Name (_HID, "RKCP3003")   // Windows binds ACPI\RKCP3003; _CID keeps Linux (PRP0001+compatible)
@@ -41,6 +42,8 @@ Device (SPI0)
   })
   Method (_STA) { Return (0xf) }
 }
+
+#endif
 
 Device (SPI1)
 {
@@ -67,6 +70,7 @@ Device (SPI1)
   Method (_STA) { Return (0xf) }
 }
 
+#ifndef BOARD_SPI1_ONLY
 Device (SPI2)
 {
   Name (_HID, "RKCP3003")
@@ -172,3 +176,4 @@ Device (SFC0)
     }
   })
 }
+#endif
