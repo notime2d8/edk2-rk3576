@@ -47,6 +47,13 @@ typedef struct {
 
 #define VITA_USB_PD_FLAG_DATA_HOST  0x1U   // the partner made this end the USB host
 #define VITA_USB_PD_FLAG_FLIPPED    0x2U   // signalling is on CC2
+// DisplayPort Alt Mode, entered by the firmware as the 5 V source
+// (UsbPdDpSrc.h). While DP_LIVE is set, poll fast: the port controller
+// acknowledges the partner's next message only after the last was read.
+#define VITA_USB_PD_FLAG_DP_LIVE    0x4U   // answering the partner
+#define VITA_USB_PD_FLAG_DP         0x8U   // the partner is in DisplayPort mode
+#define VITA_USB_PD_FLAG_DP_HPD     0x10U  // and has a monitor (HPD high)
+#define VITA_USB_PD_FLAG_DP_STEP(f) (((f) >> 8) & 0xFU)   // PD_DP_STEP reached
 
 typedef struct {
   unsigned int    Version;

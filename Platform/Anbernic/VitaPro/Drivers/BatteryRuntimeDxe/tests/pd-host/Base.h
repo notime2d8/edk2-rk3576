@@ -9,6 +9,8 @@ typedef uint32_t UINT32;
 typedef uint64_t UINT64;
 typedef size_t UINTN;
 typedef unsigned char BOOLEAN;
+typedef int8_t INT8;
+typedef char CHAR8;
 #define VOID void
 #define CONST const
 #define STATIC static

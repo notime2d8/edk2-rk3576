@@ -33,6 +33,7 @@
 #define RX_DETECT_SOP         0x01
 #define RX_DETECT_HARD_RESET  0x20
 #define TRANSMIT_SOP_3_RETRY  0x30
+#define TRANSMIT_HARD_RESET   0x35    // type 5, with the retry count Linux writes
 
 // PD message types.
 #define CTRL_GOODCRC          1
@@ -69,6 +70,7 @@
 #define PD_PENDING_DR_SWAP    2   // this end asked
 #define PD_PENDING_DR_ACCEPT  3   // this end accepted the partner's
 #define PD_PENDING_OTHER      4
+#define PD_PENDING_HARD_RESET 5   // this end sent Hard Reset
 
 // tSenderResponse is 30 ms; the source resets well before these expire.
 #define PD_ACCEPT_TIMEOUT_MS  500
@@ -292,6 +294,21 @@ ResetProtocol (
   Port->Pending  = PD_PENDING_NONE;
 }
 
+// What this end says it can take: Get_Sink_Cap's answer.
+STATIC CONST UINT32  SinkCaps[] = {
+  PDO_FIXED (5000, PD_SINK_5V_MAX_MA) | PDO_USB_COMM | PDO_DUAL_ROLE_DATA,
+  PDO_FIXED (PD_SINK_MAX_MV, PD_SINK_HV_MAX_MA)
+};
+
+CONST UINT32 *
+PdSinkCaps (
+  OUT UINT32  *Count
+  )
+{
+  *Count = ARRAY_SIZE (SinkCaps);
+  return SinkCaps;
+}
+
 STATIC
 VOID
 Received (
@@ -302,10 +319,6 @@ Received (
   IN     UINT64       NowMs
   )
 {
-  STATIC CONST UINT32  SinkCaps[] = {
-    PDO_FIXED (5000, PD_SINK_5V_MAX_MA) | PDO_USB_COMM | PDO_DUAL_ROLE_DATA,
-    PDO_FIXED (PD_SINK_MAX_MV, PD_SINK_HV_MAX_MA)
-  };
   UINT8  Type    = Header & 0x1F;
   UINT8  Objects = (Header >> 12) & 7;
   UINT8  Id      = (Header >> 9) & 7;
@@ -461,6 +474,46 @@ PdAttach (
   return TRUE;
 }
 
+BOOLEAN
+PdHardReset (
+  IN OUT PD_PORT      *Port,
+  IN     CONST PD_HW  *Hw,
+  IN     UINT64       NowMs
+  )
+{
+  if (Port->State == PdOff) {
+    return FALSE;
+  }
+
+  ContractLost (Port, Hw);
+  ResetProtocol (Port);
+  Port->DataHost    = FALSE;
+  Port->DrSwapAsked = FALSE;
+  Port->SourcePdos  = 0;
+  if (!Write8 (Port, Hw, TCPC_TRANSMIT, TRANSMIT_HARD_RESET)) {
+    return FALSE;
+  }
+
+  Port->Pending = PD_PENDING_HARD_RESET;
+  Port->HardResetsSent++;
+  SetState (Port, PdWaitCaps, NowMs);
+  return TRUE;
+}
+
+BOOLEAN
+PdAskDataHost (
+  IN OUT PD_PORT      *Port,
+  IN     CONST PD_HW  *Hw
+  )
+{
+  if ((Port->State != PdReady) || Port->DataHost || (Port->Pending != PD_PENDING_NONE)) {
+    return FALSE;
+  }
+
+  Port->DrSwapAsked = TRUE;
+  return Send (Port, Hw, CTRL_DR_SWAP, NULL, 0, PD_PENDING_DR_SWAP);
+}
+
 VOID
 PdDetach (
   IN OUT PD_PORT      *Port,
@@ -519,7 +572,15 @@ PdService (
   }
 
   // The result of the last transmission, before any message that answers it.
-  if ((Alert & (ALERT_TX_SUCCESS | ALERT_TX_DISCARDED | ALERT_TX_FAILED)) != 0) {
+  if (((Alert & (ALERT_TX_SUCCESS | ALERT_TX_DISCARDED | ALERT_TX_FAILED)) != 0) &&
+      (Port->Pending == PD_PENDING_HARD_RESET))
+  {
+    // Hard Reset went out (the port controller reports it with both
+    // result bits and turns its receiver off). Both ends start over.
+    ResetProtocol (Port);
+    WriteHeaderInfo (Port, Hw);
+    Write8 (Port, Hw, TCPC_RX_DETECT, RX_DETECT_SOP | RX_DETECT_HARD_RESET);
+  } else if ((Alert & (ALERT_TX_SUCCESS | ALERT_TX_DISCARDED | ALERT_TX_FAILED)) != 0) {
     Pending       = Port->Pending;
     Port->Pending = (Pending == PD_PENDING_DR_SWAP) ? Pending : PD_PENDING_NONE;
     if ((Alert & ALERT_TX_SUCCESS) != 0) {

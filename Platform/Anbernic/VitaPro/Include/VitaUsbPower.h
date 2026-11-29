@@ -14,6 +14,7 @@
 #define HUSB311_CC_STATUS     0x1D
 #define HUSB311_CC_LOOKING    BIT5
 #define HUSB311_CC_AS_SINK    BIT4
+#define HUSB311_CC_RA         1
 #define HUSB311_CC_RD         2
 #define HUSB311_POWER_STATUS  0x1E
 #define HUSB311_VBUS_PRESENT  BIT2

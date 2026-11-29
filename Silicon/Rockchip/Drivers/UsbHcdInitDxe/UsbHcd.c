@@ -1595,7 +1595,12 @@ UsbExitBootServicesCallback (
                    (0xFFFFU << 16) | RK3576_USB3OTG0_U3_PORT_DIS);
     }
 
-    if (Orientation == UsbTypeCOrientationUnknown) {
+    //
+    // With the DisplayPort option on, the board is asked first: a port
+    // that is the power sink (a dock that charges the board) is no attached
+    // device above, and learns its plug orientation in the negotiation.
+    //
+    if ((Orientation == UsbTypeCOrientationUnknown) && (mUsbcDp == 0)) {
       return;
     }
   }
@@ -1613,8 +1618,27 @@ UsbExitBootServicesCallback (
     }
 
     if (Dp.Active && (Orientation == UsbTypeCOrientationUnknown)) {
+      Orientation = Dp.Orientation;
+    }
+
+    if (Dp.Active && (Orientation == UsbTypeCOrientationUnknown)) {
       Dp.Active = FALSE;
     }
+
+    //
+    // A PHY kept from the boot (PcdUsbCGuardedHandoff) has DP_INIT_RSTN
+    // asserted and its lanes as USB3 set them: with a DisplayPort partner
+    // it is brought up again, as on the boards that always do.
+    //
+    if (Dp.Active && ReusePhy) {
+      ReusePhy = FALSE;
+      MmioWrite32 (RK3576_USB_GRF_USB3OTG0_CON1,
+                   (0xFFFFU << 16) | RK3576_USB3OTG0_U3_PORT_DIS);
+    }
+  }
+
+  if (FixedPcdGetBool (PcdUsbCGuardedHandoff) && (Orientation == UsbTypeCOrientationUnknown)) {
+    return;
   }
 
   if (!ReusePhy && Rk3576UsbDpPhyUsb3Init (Orientation, Dp.Active)) {

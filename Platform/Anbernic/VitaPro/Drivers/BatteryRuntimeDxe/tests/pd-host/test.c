@@ -51,7 +51,7 @@ static BOOLEAN wr(void *c, UINT8 r, const UINT8 *d, UINTN n)
   if (r == 0x51) { t.tx[0] = d[0]; return TRUE; }
   if (r == 0x52) { memcpy(t.tx + 1, d, n); return TRUE; }
   if (r == 0x54) { memcpy(t.tx + 3, d, n); return TRUE; }
-  if (r == 0x50) { t.tx_len = t.tx[0] + 1; t.transmits++; return TRUE; }
+  if (r == 0x50) { t.reg[0x50] = d[0]; if ((d[0] & 7) != 5) t.tx_len = t.tx[0] + 1; t.transmits++; return TRUE; }
   memcpy(&t.reg[r], d, n);
   return TRUE;
 }
@@ -269,12 +269,52 @@ static void test_failures(void)
   CHECK(t.transmits == 0 && t.alert == 0x0004, "serviced while off");
 }
 
+static void test_hard_reset_and_host_role(void)
+{
+  PD_PORT p; uint64_t now = 20000;
+  /* Not dual-role data: PdService never asks for the host role itself. */
+  const uint32_t caps[] = { FIXED(5000, 3000) | (1u << 26), FIXED(9000, 2000) };
+  printf("Hard reset sent, host role asked\n");
+  reset(&p);
+  CHECK(!PdHardReset(&p, &hw, now), "hard reset while off");
+  PdAttach(&p, &hw, FALSE, now);
+  p.TxId = 5; p.LastRxId = 3;                        /* as after earlier traffic */
+  t.transmits = 0;
+  CHECK(PdHardReset(&p, &hw, now += 700), "hard reset refused");
+  CHECK(t.reg[0x50] == 0x35 && p.HardResetsSent == 1 && p.State == PdWaitCaps, "hard reset: transmit 0x%02x", t.reg[0x50]);
+  /* The controller reports it with both result bits and turns the receiver off. */
+  t.tx_len = 0; t.reg[0x2f] = 0; t.alert |= 0x0050;
+  PdService(&p, &hw, now += 2);
+  CHECK(p.TxId == 0 && p.LastRxId == 0xFF && t.reg[0x2f] == 0x21 && t.alert == 0 && p.TxFailures == 0,
+        "after hard reset: id %u rx %u detect 0x%02x failures %u", p.TxId, p.LastRxId, t.reg[0x2f], p.TxFailures);
+  /* The source starts over: capabilities, contract. */
+  src_id = 0;
+  source_sends(1, caps, 2, 0); PdService(&p, &hw, now += 1200);
+  CHECK(source_takes() == 2, "request after the source restarted");
+  PdService(&p, &hw, now += 2);
+  source_sends(3, NULL, 0, 0); PdService(&p, &hw, now += 2);
+  source_sends(6, NULL, 0, 0); PdService(&p, &hw, now += 30);
+  CHECK(p.State == PdReady && t.contract_mv == 9000, "contract after hard reset: state %d %u mV", p.State, t.contract_mv);
+
+  /* Long after the contract PdService has not asked (the source is not dual-role). */
+  PdService(&p, &hw, now += 1000);
+  CHECK(source_takes() == -1 && !p.DataHost, "asked for the host role by itself");
+  CHECK(PdAskDataHost(&p, &hw), "host role request refused");
+  CHECK(source_takes() == 9, "expected DR_Swap");
+  CHECK(!PdAskDataHost(&p, &hw), "asked twice");
+  PdService(&p, &hw, now += 2);
+  source_sends(3, NULL, 0, 0); PdService(&p, &hw, now += 2);
+  CHECK(p.DataHost && t.reg[0x2e] == 0x0A, "host role: %u header info 0x%02x", p.DataHost, t.reg[0x2e]);
+  CHECK(!PdAskDataHost(&p, &hw), "asked while already host");
+}
+
 int main(void)
 {
   test_choose();
   test_contract();
   test_reject_and_swaps();
   test_failures();
+  test_hard_reset_and_host_role();
   printf(failures ? "%d check(s) FAILED\n" : "all checks passed\n", failures);
   return failures != 0;
 }

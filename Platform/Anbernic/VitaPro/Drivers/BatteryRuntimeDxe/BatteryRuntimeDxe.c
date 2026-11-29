@@ -22,7 +22,9 @@
 #include "../../Include/VitaBatteryTelemetry.h"
 #include "../../Include/VitaUsbPower.h"
 #include "../../Include/VitaUsbPort.h"
+#include "../../Include/VitaUsbDp.h"
 #include "UsbPd.h"
+#include "UsbPdDpSrc.h"
 
 #define CW2217_ADDRESS       0x64
 #define CW2217_CHIP_ID       0x00
@@ -68,6 +70,16 @@
 // After a contract ends (a hard reset drops VBUS for about a second), keep
 // presenting Rd this long before looking for a device to power.
 #define PD_HOLD_SINK_MS            2500
+// A Power Delivery source sends its capabilities within a few hundred
+// milliseconds of the receiver coming on, unless it stopped offering long
+// ago (they went unanswered while the firmware booted). Hard Reset starts
+// it again, at the price of VBUS going away for about a second: only with
+// enough charge in the battery to ride that out.
+#define PD_SILENT_SOURCE_MS        700
+#define PD_RESTART_WAIT_MS         2500
+#define PD_RESTART_MIN_CHARGE      10      // percent
+#define DP_SINK_STEP_MS            1500
+#define DP_SINK_TOTAL_MS           6000
 
 typedef struct {
   UINTN                OperationCount;
@@ -95,9 +107,12 @@ STATIC UINTN                    mGpio0;          // 0: the ALERT line cannot be 
 STATIC PD_PORT                  mPd;
 STATIC BOOLEAN                  mPdPolled;       // the OS reads the fast-poll name
 STATIC BOOLEAN                  mPdGaveUp;       // this charger made no offer
+STATIC BOOLEAN                  mPdRestarted;    // Hard Reset was sent to this charger once
 STATIC UINT64                   mPdAttachMs;
 STATIC UINT64                   mPdHoldSinkUntilMs;
 STATIC UINT64                   mPdLastFullMs;
+STATIC PD_DP_PORT               mDp;             // DisplayPort Alt Mode as the 5 V source
+STATIC EFI_GUID                 mUsbDpGuid = VITA_USB_DP_PROTOCOL_GUID;
 
 STATIC_ASSERT (sizeof (VITA_USB_PORT_STATUS) == 20, "USB port status layout");
 STATIC_ASSERT (sizeof (VITA_USB_PD_STATUS) == 56, "USB PD status layout");
@@ -376,6 +391,266 @@ PdContract (
 STATIC CONST PD_HW  mPdHw = { PdRead, PdWrite, PdTransition, PdContract, NULL };
 
 STATIC
+UINT64
+DpNowUs (
+  IN VOID  *Context
+  )
+{
+  return DivU64x32 (GetTimeInNanoSecond (GetPerformanceCounter ()), 1000U);
+}
+
+STATIC
+VOID
+DpDelayUs (
+  IN VOID    *Context,
+  IN UINT32  Microseconds
+  )
+{
+  MicroSecondDelay (Microseconds);
+}
+
+// The charger's 5 V boost converter off or on, for a partner that stopped
+// listening for Power Delivery before the firmware got to it.
+STATIC
+VOID
+DpVbusSet (
+  IN VOID     *Context,
+  IN BOOLEAN  On
+  )
+{
+  if (On) {
+    UpdateUsbPowerRegister (SGM41542_ADDRESS, SGM41542_POWER, 0, SGM41542_OTG_ENABLE | SGM41542_KICK);
+  } else {
+    UpdateUsbPowerRegister (SGM41542_ADDRESS, SGM41542_POWER, SGM41542_OTG_ENABLE | SGM41542_KICK, 0);
+  }
+}
+
+STATIC CONST PD_DP_HW  mDpHw = { PdRead, PdWrite, DpNowUs, DpDelayUs, DpVbusSet, NULL };
+
+STATIC
+VOID
+PdStop (
+  IN BOOLEAN  HoldSink
+  );
+
+STATIC
+EFI_STATUS
+ReadUsbVbus (
+  OUT BOOLEAN  *Present,
+  OUT BOOLEAN  *Sourcing
+  );
+
+// The battery can carry the system while a source restarts and VBUS is
+// gone. A gauge that does not answer counts as no.
+STATIC
+BOOLEAN
+BatteryCanRideOut (
+  VOID
+  )
+{
+  UINT8  Gauge[4];
+
+  // VCELL then SOC, whose first byte is whole percent.
+  return !EFI_ERROR (ReadRegister (CW2217_ADDRESS, CW2217_VCELL, Gauge, sizeof (Gauge))) &&
+         (Gauge[2] <= 100) && (Gauge[2] >= PD_RESTART_MIN_CHARGE);
+}
+
+// DisplayPort Alt Mode with the partner supplying VBUS (a dock or monitor
+// that charges the handheld): the sink engine makes the contract and takes
+// the USB host data role, then the mode's messages go out in between its
+// own. Flipped says which CC pin the plug is on. FALSE: not tried, or no
+// contract or no host role.
+STATIC
+BOOLEAN
+EnterUsbDpAsSink (
+  OUT BOOLEAN  *Flipped
+  )
+{
+  CONST UINT32  *SinkCap;
+  UINT32        SinkCaps;
+  UINT64        Now;
+  UINT64        End;
+  UINT64        Deadline;
+  UINT32        Seen;
+  BOOLEAN       Restarted;
+  BOOLEAN       Asked;
+  UINT8         Cc;
+  UINT8         Cc1;
+  UINT8         Cc2;
+  UINT8         Tx;
+  UINT8         Rx;
+
+  if (EFI_ERROR (ReadRegister (HUSB311_ADDRESS, HUSB311_CC_STATUS, &Cc, 1)) ||
+      ((Cc & HUSB311_CC_LOOKING) != 0) || ((Cc & HUSB311_CC_AS_SINK) == 0))
+  {
+    return FALSE;
+  }
+
+  Cc1 = Cc & 3;
+  Cc2 = (Cc >> 2) & 3;
+  if ((Cc1 == 0) == (Cc2 == 0)) {
+    return FALSE;
+  }
+
+  *Flipped = Cc2 != 0;
+
+  // The charge limits first: they raise the charger's over-voltage
+  // threshold, which a 9 V contract needs.
+  if (!mChargeLimitsSet) {
+    mChargeLimitsSet = SetChargeLimits ();
+    if (!mChargeLimitsSet) {
+      return FALSE;
+    }
+  }
+
+  Now = NowMs ();
+  if (mPd.State == PdOff) {
+    mPd.CapsSeen = 0;
+    if (!PdAttach (&mPd, &mPdHw, *Flipped, Now)) {
+      return FALSE;
+    }
+
+    mPdAttachMs = Now;
+  }
+
+  // The contract. Each step has its own time limit, and the whole a hard one.
+  Restarted = FALSE;
+  Seen      = mPd.CapsSeen;
+  End       = Now + PD_SILENT_SOURCE_MS;
+  Deadline  = Now + DP_SINK_TOTAL_MS;
+  while (mPd.State != PdReady) {
+    Now = NowMs ();
+    if (Now > Deadline) {
+      return FALSE;
+    }
+
+    PdService (&mPd, &mPdHw, Now);
+    if (mPd.CapsSeen != Seen) {
+      Seen = mPd.CapsSeen;
+      End  = Now + DP_SINK_STEP_MS;
+    } else if (Now > End) {
+      if (Restarted || (Seen != 0) || !BatteryCanRideOut () || !PdHardReset (&mPd, &mPdHw, Now)) {
+        return FALSE;
+      }
+
+      Restarted    = TRUE;
+      mPdRestarted = TRUE;
+      End          = Now + PD_RESTART_WAIT_MS;
+    }
+
+    MicroSecondDelay (500);
+  }
+
+  // The USB host data role: only that end may ask a partner for its modes.
+  Asked = FALSE;
+  End   = NowMs () + DP_SINK_STEP_MS;
+  while (!mPd.DataHost || (mPd.Pending != 0)) {
+    Now = NowMs ();
+    if ((mPd.State != PdReady) || (Now > End)) {
+      return FALSE;
+    }
+
+    if (!Asked && !mPd.DataHost) {
+      Asked = PdAskDataHost (&mPd, &mPdHw);
+    }
+
+    MicroSecondDelay (500);
+    PdService (&mPd, &mPdHw, NowMs ());
+  }
+
+  Tx      = mPd.TxId;
+  Rx      = mPd.LastRxId;
+  SinkCap = PdSinkCaps (&SinkCaps);
+  PdDpEnterAsSink (&mDp, &mDpHw, &Tx, &Rx, SinkCap, SinkCaps);
+  mPd.TxId     = Tx;
+  mPd.LastRxId = Rx;
+  if (!mDp.Contract || (mDp.HardResets != 0)) {
+    // The partner started the contract over while the mode was being
+    // entered: nothing is configured, and the sink engine begins again
+    // when the OS polls.
+    mDp.Configured = FALSE;
+    mDp.Hpd        = FALSE;
+    PdStop (TRUE);
+  }
+
+  return TRUE;
+}
+
+// From the board library, in UsbHcd's ExitBootServices handler, when the
+// "USB-C DisplayPort" setup option is on and a sink is attached with 5 V
+// on. What it leaves running is answered by MaintainUsbPower while the OS
+// polls the port.
+STATIC
+EFI_STATUS
+EFIAPI
+EnterUsbDp (
+  IN  BOOLEAN             Vconn,
+  OUT VITA_USB_DP_RESULT  *Result
+  )
+{
+  BOOLEAN  Present;
+  BOOLEAN  Sourcing;
+  BOOLEAN  Flipped;
+
+  Result->Configured  = FALSE;
+  Result->Hpd         = FALSE;
+  Result->PinName     = '-';
+  Result->Step        = (UINT8)PdDpStepNone;
+  Result->Orientation = 0;
+  if ((mI2c == NULL) || EFI_ERROR (ReadUsbVbus (&Present, &Sourcing)) || !Present) {
+    return EFI_NOT_READY;
+  }
+
+  if (Sourcing) {
+    // The sink side is not in use while this end supplies VBUS.
+    PdStop (FALSE);
+    PdDpEnter (&mDp, &mDpHw, Vconn, VITA_USB_DP_SOURCE_MA);
+  } else {
+    mDp.Step = PdDpStepNone;
+    if (!EnterUsbDpAsSink (&Flipped)) {
+      DEBUG ((
+        DEBUG_INFO,
+        "Vita Pro USB-C DP alt mode as the sink: no contract or no host role; PD state %u, offers %u, "
+        "host %u, hard resets sent %u\n",
+        (UINT32)mPd.State,
+        mPd.CapsSeen,
+        mPd.DataHost,
+        mPd.HardResetsSent
+        ));
+      return EFI_NOT_READY;
+    }
+
+    Result->Orientation = Flipped ? 2 : 1;
+  }
+
+  Result->Configured = mDp.Configured;
+  Result->Hpd        = mDp.Hpd;
+  Result->PinName    = mDp.PinName;
+  Result->Step       = (UINT8)mDp.Step;
+  DEBUG ((
+    DEBUG_INFO,
+    "Vita Pro USB-C DP alt mode (%a): %a; caps sent %u, VCONN %a, VBUS cycled %u; id 0x%08x mode 0x%08x "
+    "status 0x%08x config 0x%08x; pin %c, HPD %a; tx failures %u, bus errors %u\n",
+    mDp.SinkRole ? "sink" : "source",
+    PdDpStepName (mDp.Step),
+    mDp.CapsSent,
+    mDp.Vconn ? "on" : "off",
+    mDp.VbusCycled,
+    mDp.IdHeader,
+    mDp.ModeVdo,
+    mDp.StatusVdo,
+    mDp.ConfigVdo,
+    mDp.PinName,
+    mDp.Hpd ? "high" : "low",
+    mDp.TxFailures,
+    mDp.BusErrors
+    ));
+  return EFI_SUCCESS;
+}
+
+STATIC VITA_USB_DP_PROTOCOL  mUsbDp = { EnterUsbDp };
+
+STATIC
 BOOLEAN
 PdAlertAsserted (
   VOID
@@ -395,6 +670,13 @@ PdStop (
   }
 
   PdDetach (&mPd, &mPdHw);
+  if (mDp.SinkRole) {
+    // A DisplayPort partner entered from the sink side goes with the contract.
+    mDp.Configured = FALSE;
+    mDp.Hpd        = FALSE;
+    mDp.Step       = PdDpStepNone;
+  }
+
   if (HoldSink) {
     mPdHoldSinkUntilMs = NowMs () + PD_HOLD_SINK_MS;
   }
@@ -424,15 +706,29 @@ MaintainSink (
   if (!Present || Sourcing) {
     PdStop (!Sourcing);
     mPdGaveUp = FALSE;
+    // Still inside the hold: VBUS is away because the source is starting
+    // over. After it, the charger was unplugged.
+    if (NowMs () >= mPdHoldSinkUntilMs) {
+      mPdRestarted = FALSE;
+    }
+
     return;
   }
 
   Now = NowMs ();
   if (mPd.State != PdOff) {
     PdService (&mPd, &mPdHw, Now);
-    if ((mPd.State == PdWaitCaps) && (mPd.CapsSeen == 0) && (Now - mPdAttachMs > PD_OFFER_WAIT_MS)) {
-      PdStop (FALSE);
-      mPdGaveUp = TRUE;
+    if ((mPd.State == PdWaitCaps) && (mPd.CapsSeen == 0)) {
+      if (!mPdRestarted && (Now - mPdAttachMs > PD_SILENT_SOURCE_MS) && BatteryCanRideOut ()) {
+        // A source that stopped offering before anything here listened
+        // (it was plugged in during boot): ask it to start over, once.
+        mPdRestarted       = TRUE;
+        mPdHoldSinkUntilMs = Now + PD_HOLD_SINK_MS;
+        PdHardReset (&mPd, &mPdHw, Now);
+      } else if (Now - mPdAttachMs > PD_OFFER_WAIT_MS) {
+        PdStop (FALSE);
+        mPdGaveUp = TRUE;
+      }
     }
 
     return;
@@ -569,6 +865,8 @@ StopUsbPower (
   mUsbAttachCounter = GetPerformanceCounter ();
   mUsbStatus.State  = VITA_USB_PORT_SINK;
   mUsbStatus.Reason = Reason;
+  // A DisplayPort partner goes with the 5 V it was running on.
+  PdDpStop (&mDp, &mDpHw);
   if (UpdateUsbPowerRegister (SGM41542_ADDRESS, SGM41542_POWER,
                                SGM41542_OTG_ENABLE | SGM41542_KICK, 0) &&
       WriteUsbPowerRegister (HUSB311_ADDRESS, HUSB311_ROLE_CTRL, HUSB311_ROLE_RD, 1))
@@ -694,6 +992,8 @@ MaintainUsbPower (
       } else {
         mUsbStatus.State  = VITA_USB_PORT_SOURCE;
         mUsbStatus.Reason = VITA_USB_PORT_OK;
+        // A DisplayPort partner's messages (HPD changes, a new contract).
+        PdDpService (&mDp, &mDpHw);
       }
 
       break;
@@ -843,6 +1143,11 @@ GetUsbPortStatus (
       if (PdAlertAsserted ()) {
         PdService (&mPd, &mPdHw, Now);
       }
+    } else if (mDp.Live && (mUsbStatus.State == VITA_USB_PORT_SOURCE) && (Now - mPdLastFullMs < PD_FULL_CHECK_MS)) {
+      // The same for a DisplayPort partner this end supplies.
+      if (PdAlertAsserted ()) {
+        PdDpService (&mDp, &mDpHw);
+      }
     } else {
       mPdLastFullMs = Now;
       MaintainUsbPower ();
@@ -863,12 +1168,21 @@ GetUsbPortStatus (
     Status.Millivolts = mPd.ContractMv;
     Status.Milliamps  = mPd.ContractMa;
     Status.Flags      = (mPd.DataHost ? VITA_USB_PD_FLAG_DATA_HOST : 0) |
-                        (mPd.Flipped ? VITA_USB_PD_FLAG_FLIPPED : 0);
+                        (mPd.Flipped ? VITA_USB_PD_FLAG_FLIPPED : 0) |
+                        (mDp.Live ? VITA_USB_PD_FLAG_DP_LIVE : 0) |
+                        (mDp.Configured ? VITA_USB_PD_FLAG_DP : 0) |
+                        (mDp.Hpd ? VITA_USB_PD_FLAG_DP_HPD : 0) |
+                        (((UINT32)mDp.Step & 0xFU) << 8);
     Status.CapsSeen   = mPd.CapsSeen;
     Status.Contracts  = mPd.Contracts;
     Status.HardResets = mPd.HardResets;
     Status.TxFailures = mPd.TxFailures;
     Status.BusErrors  = mPd.BusErrors;
+    if (mDp.Live) {
+      Status.HardResets += mDp.HardResets;
+      Status.TxFailures += mDp.TxFailures;
+      Status.BusErrors  += mDp.BusErrors;
+    }
   }
 
   CopyMem (Data, &Status, Wanted);
@@ -1293,6 +1607,11 @@ BatteryRuntimeInitialize (
     if (EFI_ERROR (Status)) {
       DEBUG ((DEBUG_WARN, "Vita Pro USB-C: cannot install parked handoff protocol: %r\n", Status));
     }
+  }
+
+  Status = gBS->InstallProtocolInterface (&ImageHandle, &mUsbDpGuid, EFI_NATIVE_INTERFACE, &mUsbDp);
+  if (EFI_ERROR (Status)) {
+    DEBUG ((DEBUG_WARN, "Vita Pro USB-C: cannot install the DisplayPort protocol: %r\n", Status));
   }
 
   // The HUSB311 ALERT line, for Power Delivery. Without the runtime

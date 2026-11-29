@@ -138,6 +138,9 @@
   gRockchipTokenSpaceGuid.PcdDwcSdhciForceHighSpeed|TRUE
   gRockchipTokenSpaceGuid.PcdDwcSdhciNonDllStrbinDelay|0xa
   gRK3576TokenSpaceGuid.PcdUsbCGuardedHandoff|TRUE
+  # "USB-C DisplayPort (experimental)" setup option, off by default: DP Alt
+  # Mode through the HUSB311 at ExitBootServices (UsbTypeC.c, UsbPdDpSrc.c).
+  gRK3576TokenSpaceGuid.PcdUsbcDpSupported|TRUE
 !if $(VITA_USB_LATE_ATTACH_TEST) == TRUE
   gRK3576TokenSpaceGuid.PcdUsbCLateAttachTest|TRUE
 !endif

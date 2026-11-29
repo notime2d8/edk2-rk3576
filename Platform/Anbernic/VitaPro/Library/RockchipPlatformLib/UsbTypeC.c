@@ -12,6 +12,7 @@
 #include <Soc.h>
 
 #include "../../Include/VitaUsbPower.h"
+#include "../../Include/VitaUsbDp.h"
 
 #define HUSB311_POWER_MONITOR 0x90
 #define HUSB311_MONITOR_ON    (BIT0 | BIT1)
@@ -37,6 +38,10 @@ STATIC EFI_I2C_MASTER_PROTOCOL  *mI2c;
 STATIC EFI_EVENT                mCableEvent;
 STATIC USB_TYPEC_ORIENTATION    mOrientation;
 STATIC UINTN                    mWatchdogPolls;
+STATIC UINT8                    mOtherCc;        // the pin without Rd, as last sampled with Rp on both
+STATIC BOOLEAN                  mSinkOtherRa;    // the attached sink's other pin showed Ra
+STATIC USB_TYPEC_ORIENTATION    mDockOrientation; // DisplayPort entered with the partner supplying VBUS
+STATIC EFI_GUID                 mUsbDpGuid = VITA_USB_DP_PROTOCOL_GUID;
 
 VOID
 EFIAPI
@@ -153,10 +158,12 @@ ReadOrientation (
   Cc1 = Status & 3;
   Cc2 = (Status >> 2) & 3;
   if ((Cc1 == HUSB311_CC_RD) && (Cc2 < HUSB311_CC_RD)) {
+    mOtherCc = Cc2;
     return UsbTypeCOrientationNormal;
   }
 
   if ((Cc2 == HUSB311_CC_RD) && (Cc1 < HUSB311_CC_RD)) {
+    mOtherCc = Cc1;
     return UsbTypeCOrientationReverse;
   }
 
@@ -398,6 +405,10 @@ UsbPortPowerEnable (
     return;
   }
 
+  // Ra on the other pin (a powered cable or adapter) can only be seen now,
+  // with Rp still on both; DisplayPort Alt Mode turns VCONN on for it.
+  mSinkOtherRa = mOtherCc == HUSB311_CC_RA;
+
   if (!UpdateRegister (HUSB311_ADDRESS, HUSB311_TCPC_CTRL, HUSB311_PLUG_REVERSE,
                        (Orientation == UsbTypeCOrientationReverse) ? HUSB311_PLUG_REVERSE : 0) ||
       !WriteRegister (HUSB311_ADDRESS, HUSB311_ROLE_CTRL,
@@ -460,8 +471,24 @@ UsbTypeCGetOrientation (
   IN UINT32  Port
   )
 {
-  if ((Port != 0) || (mOrientation == UsbTypeCOrientationUnknown)) {
+  UINT8  Power;
+
+  if (Port != 0) {
     return UsbTypeCOrientationUnknown;
+  }
+
+  if (mOrientation == UsbTypeCOrientationUnknown) {
+    // Not supplying a device. A dock or monitor that supplies this end and
+    // was put into DisplayPort mode (UsbTypeCDpAltModeEnter) still counts
+    // as attached while its VBUS is there.
+    if ((mDockOrientation != UsbTypeCOrientationUnknown) &&
+        (!ReadRegister (HUSB311_ADDRESS, HUSB311_POWER_STATUS, &Power, 1) ||
+         ((Power & HUSB311_VBUS_PRESENT) == 0)))
+    {
+      mDockOrientation = UsbTypeCOrientationUnknown;
+    }
+
+    return mDockOrientation;
   }
 
   // Refresh the hardware timeout for the OS handoff. Firmware timers stop
@@ -473,6 +500,26 @@ UsbTypeCGetOrientation (
   return mOrientation;
 }
 
+/*
+ * UsbTypeCDpAltModeEnter -- DisplayPort Alt Mode on the USB-C port.
+ *
+ * Two cases. This end supplies 5 V to an attached sink (an adapter or a
+ * monitor that does not power the handheld): the boot-time attach above
+ * already chose the CC pin, set the controller's orientation and turned
+ * the boost converter on. Or the partner supplies VBUS (a dock or monitor
+ * that charges the handheld): nothing was attached as far as this file
+ * knows, and the runtime driver reads the plug's orientation off CC,
+ * makes the sink's contract and takes the USB host data role first.
+ *
+ * The AUX channel reaches SBU1/SBU2 through AC coupling, with a DC bias
+ * from two SoC pads: GPIO4_B6 (sbu1-dc-gpios) and GPIO4_B7 (sbu2-dc-gpios)
+ * in rk3576-rg-vita-pro.dts. The vendor kernel's phy-rockchip-usbdp.c
+ * drives them by orientation: normal sbu1 = 0, sbu2 = 1; flipped the other
+ * way round.
+ *
+ * The Power Delivery side is BatteryRuntimeDxe's (UsbPdDpSrc.c): it owns
+ * the controller after ExitBootServices and keeps answering the partner.
+ */
 EFI_STATUS
 EFIAPI
 UsbTypeCDpAltModeEnter (
@@ -480,7 +527,64 @@ UsbTypeCDpAltModeEnter (
   OUT USB_TYPEC_DP_STATE  *State
   )
 {
-  return EFI_UNSUPPORTED;
+  VITA_USB_DP_PROTOCOL  *UsbDp;
+  VITA_USB_DP_RESULT    Result;
+  BOOLEAN               Flip;
+
+  State->Active        = FALSE;
+  State->Hpd           = FALSE;
+  State->PinAssignment = '-';
+  State->Orientation   = (Port == 0) ? mOrientation : UsbTypeCOrientationUnknown;
+  mDockOrientation     = UsbTypeCOrientationUnknown;
+  if (Port != 0) {
+    return EFI_SUCCESS;
+  }
+
+  if (EFI_ERROR (gBS->LocateProtocol (&mUsbDpGuid, NULL, (VOID **)&UsbDp))) {
+    DEBUG ((DEBUG_WARN, "Vita Pro USB-C DP: BatteryRuntimeDxe's protocol is missing\n"));
+    return EFI_SUCCESS;
+  }
+
+  if (EFI_ERROR (UsbDp->Enter ((mOrientation != UsbTypeCOrientationUnknown) && mSinkOtherRa, &Result))) {
+    DEBUG ((DEBUG_INFO, "Vita Pro USB-C DP: no partner to try, or no contract with it\n"));
+    return EFI_SUCCESS;
+  }
+
+  if (Result.Orientation != 0) {
+    // The partner supplies VBUS: the runtime driver read the orientation.
+    if ((mOrientation != UsbTypeCOrientationUnknown) || !Result.Configured) {
+      return EFI_SUCCESS;
+    }
+
+    mDockOrientation   = (Result.Orientation == 2) ? UsbTypeCOrientationReverse : UsbTypeCOrientationNormal;
+    State->Orientation = mDockOrientation;
+  } else if (mOrientation == UsbTypeCOrientationUnknown) {
+    return EFI_SUCCESS;
+  }
+
+  Flip = State->Orientation == UsbTypeCOrientationReverse;
+  GpioPinWrite (4, GPIO_PIN_PB6, Flip);
+  GpioPinWrite (4, GPIO_PIN_PB7, !Flip);
+  GpioPinSetDirection (4, GPIO_PIN_PB6, GPIO_PIN_OUTPUT);
+  GpioPinSetDirection (4, GPIO_PIN_PB7, GPIO_PIN_OUTPUT);
+  GpioPinSetFunction (4, GPIO_PIN_PB6, 0);
+  GpioPinSetFunction (4, GPIO_PIN_PB7, 0);
+
+  State->Active        = Result.Configured;
+  State->Hpd           = Result.Hpd;
+  State->PinAssignment = Result.PinName;
+  DEBUG ((
+    DEBUG_INFO,
+    "Vita Pro USB-C DP: %a (step %u, %a), pin %c, HPD %u, SBU GPIO4_B6 %u GPIO4_B7 %u\n",
+    Result.Configured ? "alt mode entered" : "not entered",
+    Result.Step,
+    (Result.Orientation != 0) ? "the partner supplies VBUS" : "5 V from here",
+    Result.PinName,
+    Result.Hpd,
+    Flip,
+    !Flip
+    ));
+  return EFI_SUCCESS;
 }
 
 VOID

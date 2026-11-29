@@ -11,6 +11,8 @@
   BatteryRuntimeDxe.c
   UsbPd.c
   UsbPd.h
+  UsbPdDpSrc.c
+  UsbPdDpSrc.h
 
 [Packages]
   MdePkg/MdePkg.dec

@@ -581,6 +581,13 @@ PlatformEarlyInit (
   MicroSecondDelay (120000);
   GpioPinWrite (0, GPIO_PIN_PD0, TRUE);
 
+  // The touch controller's attention line, GPIO0_C5, active low with a
+  // pull-up (touch_gpio in rk3576-rg-vita-pro.dts). Touch.asl gives it to
+  // the Windows driver as an interrupt.
+  GpioPinSetFunction (0, GPIO_PIN_PC5, 0);
+  GpioPinSetDirection (0, GPIO_PIN_PC5, GPIO_PIN_INPUT);
+  GpioPinSetPull (0, GPIO_PIN_PC5, GPIO_PIN_PULL_UP);
+
   // RK806 INT is active low on GPIO0_A6. The Windows driver programs
   // and acknowledges the PMIC interrupt over I2C1.
   GpioPinSetFunction (0, GPIO_PIN_PA6, 0);

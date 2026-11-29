@@ -89,6 +89,7 @@ struct _PD_PORT {
   UINT32      Contracts;
   UINT32      Rejects;
   UINT32      HardResets;
+  UINT32      HardResetsSent;
   UINT32      TxFailures;
   UINT32      BusErrors;
 };
@@ -100,6 +101,25 @@ PdAttach (
   IN     CONST PD_HW  *Hw,
   IN     BOOLEAN      Flipped,
   IN     UINT64       NowMs
+  );
+
+// Send Hard Reset: a source that stopped offering (its capabilities went
+// unanswered while nothing here listened) starts over with VBUS off for
+// about a second and then its capabilities. Keep calling PdService.
+BOOLEAN
+PdHardReset (
+  IN OUT PD_PORT      *Port,
+  IN     CONST PD_HW  *Hw,
+  IN     UINT64       NowMs
+  );
+
+// Ask now for the USB host data role (PdService asks by itself, later,
+// only when the source says it is dual-role). TRUE if the request went out;
+// Port->DataHost changes when the partner accepts.
+BOOLEAN
+PdAskDataHost (
+  IN OUT PD_PORT      *Port,
+  IN     CONST PD_HW  *Hw
   );
 
 // VBUS went away, or the port is leaving the sink role.
@@ -116,6 +136,12 @@ PdService (
   IN OUT PD_PORT      *Port,
   IN     CONST PD_HW  *Hw,
   IN     UINT64       NowMs
+  );
+
+// The sink capabilities this end reports.
+CONST UINT32 *
+PdSinkCaps (
+  OUT UINT32  *Count
   );
 
 // Which fixed supply to ask for. Returns the 1-based position, 0 for none.
