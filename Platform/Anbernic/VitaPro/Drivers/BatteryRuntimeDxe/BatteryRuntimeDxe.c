@@ -70,6 +70,8 @@ STATIC BOOLEAN                  mUsbRequireUnplug;
 STATIC UINT64                   mUsbLastSampleCounter;
 STATIC UINT64                   mUsbWatchdogCounter;
 STATIC volatile UINT32          mUsbPollBusy;
+STATIC BOOLEAN                  mChargeLimitsSet;
+STATIC BOOLEAN                  mChargeInputSet;
 
 STATIC_ASSERT (sizeof (VITA_USB_PORT_STATUS) == 20, "USB port status layout");
 STATIC UINT32                   mGaugeVerifyCountdown;
@@ -160,6 +162,101 @@ ReadUsbCc (
   }
 
   return EFI_SUCCESS;
+}
+
+// The cell's charge voltage and current, and the watchdog off. With the
+// watchdog running and nothing to kick it, the charger falls back to its
+// own defaults after 40 s: 4.208 V, which leaves this 4.35 V cell about a
+// tenth short of full, and 2.04 A. Only called while the port is a sink:
+// sourcing VBUS turns the watchdog on again as its safety stop.
+STATIC
+BOOLEAN
+SetChargeLimits (
+  VOID
+  )
+{
+  return UpdateUsbPowerRegister (SGM41542_ADDRESS, SGM41542_TIMER, SGM41542_WATCHDOG, 0) &&
+         UpdateUsbPowerRegister (SGM41542_ADDRESS, SGM41542_VREG, SGM41542_VREG_MASK, SGM41542_VREG_4V35) &&
+         UpdateUsbPowerRegister (SGM41542_ADDRESS, SGM41542_ICHG, SGM41542_ICHG_MASK, SGM41542_ICHG_3A) &&
+         UpdateUsbPowerRegister (SGM41542_ADDRESS, SGM41542_TERM, SGM41542_ITERM_MASK, SGM41542_ITERM_300MA);
+}
+
+// Raise the input current limit to what a Type-C source advertises on CC:
+// 1.5 A or 3 A at 5 V. The charger's own detection, which only knows the
+// USB data lines, stays in force for anything else, and is never lowered.
+// The input voltage limit (4.5 V) still throttles a source that sags.
+// FALSE: not settled yet, ask again at the next poll.
+STATIC
+BOOLEAN
+SetChargeInput (
+  VOID
+  )
+{
+  UINT8  Detect;
+  UINT8  Cc;
+  UINT8  Level;
+  UINT8  Input;
+  UINT8  Want;
+
+  if (EFI_ERROR (ReadRegister (SGM41542_ADDRESS, SGM41542_INPUT_DET, &Detect, 1)) ||
+      ((Detect & SGM41542_DPDM_BUSY) != 0) ||
+      EFI_ERROR (ReadRegister (HUSB311_ADDRESS, HUSB311_CC_STATUS, &Cc, 1)) ||
+      ((Cc & HUSB311_CC_LOOKING) != 0))
+  {
+    return FALSE;
+  }
+
+  // Not presenting Rd: nothing to read off CC. Leave the limit alone.
+  if ((Cc & HUSB311_CC_AS_SINK) == 0) {
+    return TRUE;
+  }
+
+  Level = MAX (Cc & 3, (Cc >> 2) & 3);
+  if (Level == HUSB311_SNK_3A) {
+    Want = SGM41542_IINDPM_3A;
+  } else if (Level == HUSB311_SNK_1A5) {
+    Want = SGM41542_IINDPM_1A5;
+  } else {
+    return TRUE;
+  }
+
+  if (EFI_ERROR (ReadRegister (SGM41542_ADDRESS, SGM41542_INPUT, &Input, 1))) {
+    return FALSE;
+  }
+
+  if ((Input & SGM41542_IINDPM_MASK) >= Want) {
+    return TRUE;
+  }
+
+  return WriteUsbPowerRegister (
+           SGM41542_ADDRESS,
+           SGM41542_INPUT,
+           (Input & ~SGM41542_IINDPM_MASK) | Want,
+           1
+           );
+}
+
+// Once per charger attachment, and again after a failed write.
+STATIC
+VOID
+MaintainCharger (
+  IN BOOLEAN  Present,
+  IN BOOLEAN  Sourcing
+  )
+{
+  if (!Present || Sourcing) {
+    mChargeLimitsSet = FALSE;
+    mChargeInputSet  = FALSE;
+    return;
+  }
+
+  if (!mChargeLimitsSet) {
+    mChargeLimitsSet = SetChargeLimits ();
+  }
+
+  if (mChargeLimitsSet && !mChargeInputSet) {
+    mChargeInputSet = SetChargeInput ();
+  }
 }
 
 STATIC
@@ -341,6 +438,11 @@ MaintainUsbPower (
   UINT8       Alert;
 
   if (mUsbBootRole == 0) {
+    // No host role to manage, but a charger may still be attached.
+    if (!EFI_ERROR (ReadUsbVbus (&Present, &Sourcing))) {
+      MaintainCharger (Present, Sourcing);
+    }
+
     return;
   }
 
@@ -392,6 +494,7 @@ MaintainUsbPower (
       break;
 
     case VITA_USB_PORT_SINK:
+      MaintainCharger (Present, Sourcing);
       // Keep the port in sink mode as long as an external supply is present.
       if (Present) {
         if (Sourcing || (mUsbStatus.Reason == VITA_USB_PORT_IO_ERROR)) {

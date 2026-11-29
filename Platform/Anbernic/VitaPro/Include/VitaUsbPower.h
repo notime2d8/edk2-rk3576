@@ -42,6 +42,29 @@
 #define SGM41542_INPUT_STATUS 0x0A
 #define SGM41542_VBUS_GOOD    BIT7
 
+// Charge settings for the Vita Pro cell, from its device tree: a 4.35 V
+// 5000 mAh cell, 300 mA termination. Windows has no charger driver, so the
+// firmware writes them; the chip's own defaults are 4.208 V and 2.04 A.
+#define SGM41542_INPUT        0x00
+#define SGM41542_IINDPM_MASK  (BIT4 | BIT3 | BIT2 | BIT1 | BIT0)  // 100 mA + 100 mA * n
+#define SGM41542_IINDPM_1A5   14
+#define SGM41542_IINDPM_3A    29
+#define SGM41542_ICHG         0x02
+#define SGM41542_ICHG_MASK    (BIT5 | BIT4 | BIT3 | BIT2 | BIT1 | BIT0)  // 60 mA * n
+#define SGM41542_ICHG_3A      50
+#define SGM41542_TERM         0x03
+#define SGM41542_ITERM_MASK   (BIT3 | BIT2 | BIT1 | BIT0)         // 60 mA + 60 mA * n
+#define SGM41542_ITERM_300MA  4
+#define SGM41542_VREG         0x04
+#define SGM41542_VREG_MASK    (BIT7 | BIT6 | BIT5 | BIT4 | BIT3)
+#define SGM41542_VREG_4V35    (0x0F << 3)                        // 4.352 V
+#define SGM41542_INPUT_DET    0x0E
+#define SGM41542_DPDM_BUSY    BIT7
+// Type-C current the source advertises on CC, as the HUSB311 reports it
+// while this end presents Rd.
+#define HUSB311_SNK_1A5       2
+#define HUSB311_SNK_3A        3
+
 #define HUSB311_ID            0x00
 #define SGM41542_PART_ID      0x0B
 #define SGM41542_PART_MASK    (BIT6 | BIT5 | BIT4 | BIT3)
