@@ -61,13 +61,23 @@
   gRockchipTokenSpaceGuid.PcdProductUrl|"https://anbernic.com/"
   gRockchipTokenSpaceGuid.PcdDeviceTreeName|"rk3576-anbernic-rg-vita-pro"
   gRockchipTokenSpaceGuid.PcdDwc3BaseAddresses|{ UINT32(0x23000000) }
-  # The first entry for each bus determines its runtime mapping.
+  # The first entry for each bus determines its runtime mapping. I2C1 (the
+  # RK806 at 0x23) is mapped for runtime as on the TaishanPi 3M, so that
+  # Rk806I2cPowerOffDxe can set DEV_OFF when an OS shuts down through
+  # ResetSystem.
   gRockchipTokenSpaceGuid.PcdI2cSlaveAddresses|{ 0x23, 0x51, 0x4e, 0x3b }
   gRockchipTokenSpaceGuid.PcdI2cSlaveBuses|{ 1, 6, 6, 6 }
-  gRockchipTokenSpaceGuid.PcdI2cSlaveBusesRuntimeSupport|{ FALSE, TRUE, TRUE, TRUE }
+  gRockchipTokenSpaceGuid.PcdI2cSlaveBusesRuntimeSupport|{ TRUE, TRUE, TRUE, TRUE }
   gRockchipTokenSpaceGuid.PcdRtc8563Bus|6
+  # PSCI SYSTEM_OFF only raises PWR_CTRL1, which the RK806 ignores unless
+  # told otherwise; see Rk806I2cPowerOffDxe. A Windows shutdown otherwise
+  # stops the SoC and leaves the board powered. The Vita's BSP device tree
+  # (rk3576-rg-vita-pro.dts, pmic@23) gives the RK806 a "pmic-power-off"
+  # pin state that sets PWRCTRL1 to power down (rk806_dvs1_pwrdn), which is
+  # what this driver does at ExitBootServices.
   gRK3576TokenSpaceGuid.PcdRk806I2cBase|0x2AC40000
   gRK3576TokenSpaceGuid.PcdRk806I2cAddress|0x23
+  gRK3576TokenSpaceGuid.PcdRk806I2cBus|1
   gRK3576TokenSpaceGuid.PcdAcpiPwrKeySupported|TRUE
   gRK3576TokenSpaceGuid.PcdAcpiPwrKeyDefault|1
   # Use the 1800 MHz operating point at the board's inherited CPU rail settings.
@@ -121,6 +131,7 @@
   $(PLATFORM_DIRECTORY)/AcpiTables/AcpiTables.inf
   Silicon/Rockchip/RK3576/Drivers/RK3576AcpiPlatformDxe/RK3576AcpiPlatformDxe.inf
   $(PLATFORM_DIRECTORY)/Drivers/BatteryRuntimeDxe/BatteryRuntimeDxe.inf
+  Silicon/Rockchip/RK3576/Drivers/Rk806I2cPowerOffDxe/Rk806I2cPowerOffDxe.inf
   $(PLATFORM_DIRECTORY)/Applications/BluetoothProbe/BluetoothProbe.inf
   $(PLATFORM_DIRECTORY)/Applications/CpuProbe/CpuProbe.inf
   $(PLATFORM_DIRECTORY)/Applications/MemTest/MemTest.inf
