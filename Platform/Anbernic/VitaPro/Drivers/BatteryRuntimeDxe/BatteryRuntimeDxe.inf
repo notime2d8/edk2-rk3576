@@ -9,6 +9,8 @@
 
 [Sources]
   BatteryRuntimeDxe.c
+  UsbPd.c
+  UsbPd.h
 
 [Packages]
   MdePkg/MdePkg.dec
@@ -19,6 +21,9 @@
   BaseLib
   BaseMemoryLib
   DebugLib
+  DxeServicesTableLib
+  GpioLib
+  IoLib
   PcdLib
   SynchronizationLib
   TimerLib

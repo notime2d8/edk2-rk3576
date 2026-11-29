@@ -33,4 +33,36 @@ typedef struct {
   unsigned int    Refreshes;
 } VITA_USB_PORT_STATUS;
 
+// A second name for the same port, read by a driver that can poll every
+// few milliseconds. Reading it is what turns USB Power Delivery on: a
+// source resets the link when its messages go unanswered for 30 ms, so
+// the firmware only listens for them while it is polled this way.
+#define VITA_USB_PD_VARIABLE_NAME  L"VitaProUsbCPortPd"
+#define VITA_USB_PD_VERSION        2U
+
+// States only this name reports. Poll fast (VITA_USB_PD_POLL_MS) in both.
+#define VITA_USB_PORT_PD_WAIT  6U   // a charger is attached, listening for its offer
+#define VITA_USB_PORT_PD_SINK  7U   // a Power Delivery contract is in force
+#define VITA_USB_PD_POLL_MS    3U
+
+#define VITA_USB_PD_FLAG_DATA_HOST  0x1U   // the partner made this end the USB host
+#define VITA_USB_PD_FLAG_FLIPPED    0x2U   // signalling is on CC2
+
+typedef struct {
+  unsigned int    Version;
+  unsigned int    State;
+  unsigned int    Reason;
+  unsigned int    BootCc;
+  unsigned int    Refreshes;
+  unsigned int    PdState;       // PD_STATE in UsbPd.h
+  unsigned int    Millivolts;    // contract; 0 without one
+  unsigned int    Milliamps;
+  unsigned int    Flags;
+  unsigned int    CapsSeen;
+  unsigned int    Contracts;
+  unsigned int    HardResets;
+  unsigned int    TxFailures;
+  unsigned int    BusErrors;
+} VITA_USB_PD_STATUS;
+
 #endif

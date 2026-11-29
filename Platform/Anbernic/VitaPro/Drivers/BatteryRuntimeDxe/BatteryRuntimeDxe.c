@@ -4,6 +4,9 @@
 #include <Library/BaseLib.h>
 #include <Library/BaseMemoryLib.h>
 #include <Library/DebugLib.h>
+#include <Library/DxeServicesTableLib.h>
+#include <Library/GpioLib.h>
+#include <Library/IoLib.h>
 #include <Library/PcdLib.h>
 #include <Library/SynchronizationLib.h>
 #include <Library/TimerLib.h>
@@ -19,6 +22,7 @@
 #include "../../Include/VitaBatteryTelemetry.h"
 #include "../../Include/VitaUsbPower.h"
 #include "../../Include/VitaUsbPort.h"
+#include "UsbPd.h"
 
 #define CW2217_ADDRESS       0x64
 #define CW2217_CHIP_ID       0x00
@@ -50,6 +54,20 @@
 #define USB_ATTACH_DEBOUNCE_NS     120000000ULL
 #define USB_ROLE_WINDOW_NS         1000000000ULL
 #define USB_I2C_BUSY_LIMIT_NS      1000000000ULL
+// The HUSB311's ALERT line: GPIO0_D1, active low (the board's device tree).
+// Reading it costs no I2C transfer, which is what lets the OS poll every
+// few milliseconds while a Power Delivery source is attached.
+#define GPIO0_BASE                 0x27320000U
+#define GPIO0_SIZE                 0x1000U
+#define GPIO_EXT_PORT              0x70
+#define PD_ALERT_PIN               BIT25
+// While polled fast, the full check of VBUS and CC still runs this often.
+#define PD_FULL_CHECK_MS           250
+// No offer this long after attaching: an ordinary charger.
+#define PD_OFFER_WAIT_MS           6000
+// After a contract ends (a hard reset drops VBUS for about a second), keep
+// presenting Rd this long before looking for a device to power.
+#define PD_HOLD_SINK_MS            2500
 
 typedef struct {
   UINTN                OperationCount;
@@ -64,7 +82,8 @@ STATIC EFI_SET_VARIABLE         mSetVariable;
 STATIC BOOLEAN                  mWindows;
 STATIC EFI_GUID                 mUsbPortGuid = VITA_USB_PORT_VARIABLE_GUID;
 STATIC VITA_USB_PORT_STATUS      mUsbStatus  = { VITA_USB_PORT_VERSION, VITA_USB_PORT_UNAVAILABLE, 0, 0, 0 };
-STATIC UINT8                    mUsbBootRole;
+STATIC UINT8                    mUsbBootRole;    // the CC pin the SuperSpeed lanes are set up for
+STATIC UINT8                    mUsbActiveRole;  // the CC pin the attached device is on
 STATIC UINT64                   mUsbAttachCounter;
 STATIC BOOLEAN                  mUsbRequireUnplug;
 STATIC UINT64                   mUsbLastSampleCounter;
@@ -72,8 +91,16 @@ STATIC UINT64                   mUsbWatchdogCounter;
 STATIC volatile UINT32          mUsbPollBusy;
 STATIC BOOLEAN                  mChargeLimitsSet;
 STATIC BOOLEAN                  mChargeInputSet;
+STATIC UINTN                    mGpio0;          // 0: the ALERT line cannot be read, no Power Delivery
+STATIC PD_PORT                  mPd;
+STATIC BOOLEAN                  mPdPolled;       // the OS reads the fast-poll name
+STATIC BOOLEAN                  mPdGaveUp;       // this charger made no offer
+STATIC UINT64                   mPdAttachMs;
+STATIC UINT64                   mPdHoldSinkUntilMs;
+STATIC UINT64                   mPdLastFullMs;
 
 STATIC_ASSERT (sizeof (VITA_USB_PORT_STATUS) == 20, "USB port status layout");
+STATIC_ASSERT (sizeof (VITA_USB_PD_STATUS) == 56, "USB PD status layout");
 STATIC UINT32                   mGaugeVerifyCountdown;
 STATIC UINT32                   mGaugeCycles;
 STATIC UINT32                   mGaugeHealth;
@@ -176,6 +203,7 @@ SetChargeLimits (
   )
 {
   return UpdateUsbPowerRegister (SGM41542_ADDRESS, SGM41542_TIMER, SGM41542_WATCHDOG, 0) &&
+         UpdateUsbPowerRegister (SGM41542_ADDRESS, SGM41542_VOLTAGE, SGM41542_OVP_MASK, SGM41542_OVP_14V) &&
          UpdateUsbPowerRegister (SGM41542_ADDRESS, SGM41542_VREG, SGM41542_VREG_MASK, SGM41542_VREG_4V35) &&
          UpdateUsbPowerRegister (SGM41542_ADDRESS, SGM41542_ICHG, SGM41542_ICHG_MASK, SGM41542_ICHG_3A) &&
          UpdateUsbPowerRegister (SGM41542_ADDRESS, SGM41542_TERM, SGM41542_ITERM_MASK, SGM41542_ITERM_300MA);
@@ -254,8 +282,184 @@ MaintainCharger (
     mChargeLimitsSet = SetChargeLimits ();
   }
 
-  if (mChargeLimitsSet && !mChargeInputSet) {
+  // Type-C current only applies without a Power Delivery contract, and
+  // not while one is being made.
+  if (mChargeLimitsSet && !mChargeInputSet && (mPd.State <= PdWaitCaps) && (mPd.ContractMv == 0)) {
     mChargeInputSet = SetChargeInput ();
+  }
+}
+
+STATIC
+UINT64
+NowMs (
+  VOID
+  )
+{
+  return DivU64x32 (GetTimeInNanoSecond (GetPerformanceCounter ()), 1000000U);
+}
+
+STATIC
+BOOLEAN
+PdRead (
+  IN  VOID   *Context,
+  IN  UINT8  Register,
+  OUT UINT8  *Data,
+  IN  UINTN  Length
+  )
+{
+  return !EFI_ERROR (ReadRegister (HUSB311_ADDRESS, Register, Data, Length));
+}
+
+STATIC
+BOOLEAN
+PdWrite (
+  IN VOID         *Context,
+  IN UINT8        Register,
+  IN CONST UINT8  *Data,
+  IN UINTN        Length
+  )
+{
+  UINT8                   Frame[1 + 3 + PD_MAX_OBJECTS * 4];
+  EFI_I2C_REQUEST_PACKET  Request = { 1, { { 0, (UINT32)Length + 1, Frame } } };
+
+  if (Length > sizeof (Frame) - 1) {
+    return FALSE;
+  }
+
+  Frame[0] = Register;
+  CopyMem (&Frame[1], Data, Length);
+  return !EFI_ERROR (mI2c->StartRequest (mI2c, HUSB311_ADDRESS, &Request, NULL, NULL)) &&
+         (Request.Operation[0].LengthInBytes == Length + 1);
+}
+
+STATIC
+VOID
+SetInputLimit (
+  IN UINT8  Code
+  )
+{
+  UpdateUsbPowerRegister (SGM41542_ADDRESS, SGM41542_INPUT, SGM41542_IINDPM_MASK, Code);
+}
+
+// The source is about to change its voltage: draw at most 500 mA until
+// the new contract is confirmed.
+STATIC
+VOID
+PdTransition (
+  IN VOID    *Context,
+  IN UINT32  Millivolts
+  )
+{
+  SetInputLimit (SGM41542_IINDPM_500MA);
+}
+
+STATIC
+VOID
+PdContract (
+  IN VOID    *Context,
+  IN UINT32  Millivolts,
+  IN UINT32  Milliamps
+  )
+{
+  if (Millivolts == 0) {
+    // Back on 5 V with Type-C current: start low and let SetChargeInput
+    // raise it to what CC advertises.
+    SetInputLimit (SGM41542_IINDPM_500MA);
+    mChargeInputSet = FALSE;
+    return;
+  }
+
+  Milliamps = MIN (MAX (Milliamps, 500U), 3000U);
+  SetInputLimit ((UINT8)((Milliamps - 100) / 100));
+}
+
+STATIC CONST PD_HW  mPdHw = { PdRead, PdWrite, PdTransition, PdContract, NULL };
+
+STATIC
+BOOLEAN
+PdAlertAsserted (
+  VOID
+  )
+{
+  return (mGpio0 != 0) && ((MmioRead32 (mGpio0 + GPIO_EXT_PORT) & PD_ALERT_PIN) == 0);
+}
+
+STATIC
+VOID
+PdStop (
+  IN BOOLEAN  HoldSink
+  )
+{
+  if (mPd.State == PdOff) {
+    return;
+  }
+
+  PdDetach (&mPd, &mPdHw);
+  if (HoldSink) {
+    mPdHoldSinkUntilMs = NowMs () + PD_HOLD_SINK_MS;
+  }
+
+  // Put back the orientation the host role was parked on at boot.
+  if (mUsbBootRole != 0) {
+    UpdateUsbPowerRegister (HUSB311_ADDRESS, HUSB311_TCPC_CTRL, HUSB311_PLUG_REVERSE,
+                            (mUsbBootRole == HUSB311_ROLE_CC2) ? HUSB311_PLUG_REVERSE : 0);
+  }
+}
+
+// The charger and, when the OS polls fast enough, Power Delivery. Called
+// while the port presents Rd.
+STATIC
+VOID
+MaintainSink (
+  IN BOOLEAN  Present,
+  IN BOOLEAN  Sourcing
+  )
+{
+  UINT64  Now;
+  UINT8   Cc;
+  UINT8   Cc1;
+  UINT8   Cc2;
+
+  MaintainCharger (Present, Sourcing);
+  if (!Present || Sourcing) {
+    PdStop (!Sourcing);
+    mPdGaveUp = FALSE;
+    return;
+  }
+
+  Now = NowMs ();
+  if (mPd.State != PdOff) {
+    PdService (&mPd, &mPdHw, Now);
+    if ((mPd.State == PdWaitCaps) && (mPd.CapsSeen == 0) && (Now - mPdAttachMs > PD_OFFER_WAIT_MS)) {
+      PdStop (FALSE);
+      mPdGaveUp = TRUE;
+    }
+
+    return;
+  }
+
+  // The charge limits come first: they raise the charger's over-voltage
+  // threshold, which a 9 V contract needs.
+  if (!mPdPolled || mPdGaveUp || !mChargeLimitsSet || (mGpio0 == 0)) {
+    return;
+  }
+
+  if (EFI_ERROR (ReadRegister (HUSB311_ADDRESS, HUSB311_CC_STATUS, &Cc, 1)) ||
+      ((Cc & HUSB311_CC_LOOKING) != 0) || ((Cc & HUSB311_CC_AS_SINK) == 0))
+  {
+    return;
+  }
+
+  Cc1 = Cc & 3;
+  Cc2 = (Cc >> 2) & 3;
+  if ((Cc1 == 0) == (Cc2 == 0)) {
+    // Neither or both pins pulled up: not a single Type-C source.
+    return;
+  }
+
+  mPd.CapsSeen = 0;
+  if (PdAttach (&mPd, &mPdHw, Cc2 != 0, Now)) {
+    mPdAttachMs = Now;
   }
 }
 
@@ -342,6 +546,7 @@ HandoffParkedUsbPort (
     }
 
     mUsbBootRole      = Flipped ? HUSB311_ROLE_CC2 : HUSB311_ROLE_CC1;
+    mUsbActiveRole    = mUsbBootRole;
     mUsbStatus.BootCc = Flipped ? 2 : 1;
     mUsbAttachCounter = GetPerformanceCounter ();
     mUsbStatus.State  = VITA_USB_PORT_SINK;
@@ -440,7 +645,7 @@ MaintainUsbPower (
   if (mUsbBootRole == 0) {
     // No host role to manage, but a charger may still be attached.
     if (!EFI_ERROR (ReadUsbVbus (&Present, &Sourcing))) {
-      MaintainCharger (Present, Sourcing);
+      MaintainSink (Present, Sourcing);
     }
 
     return;
@@ -473,7 +678,7 @@ MaintainUsbPower (
   switch (mUsbStatus.State) {
     case VITA_USB_PORT_SOURCE:
     case VITA_USB_PORT_VERIFY:
-      if (Role != mUsbBootRole) {
+      if (Role != mUsbActiveRole) {
         StopUsbPower (VITA_USB_PORT_CC_CHANGED);
       } else if (!Sourcing) {
         HandleUsbVbusLoss ();
@@ -494,7 +699,7 @@ MaintainUsbPower (
       break;
 
     case VITA_USB_PORT_SINK:
-      MaintainCharger (Present, Sourcing);
+      MaintainSink (Present, Sourcing);
       // Keep the port in sink mode as long as an external supply is present.
       if (Present) {
         if (Sourcing || (mUsbStatus.Reason == VITA_USB_PORT_IO_ERROR)) {
@@ -502,6 +707,8 @@ MaintainUsbPower (
         } else {
           mUsbStatus.Reason = VITA_USB_PORT_EXTERNAL_VBUS;
         }
+      } else if (NowMs () < mPdHoldSinkUntilMs) {
+        // A Power Delivery source is cycling VBUS: stay a sink for it.
       } else if ((GetTimeInNanoSecond (Now - mUsbAttachCounter) >= USB_ROLE_WINDOW_NS) &&
                  StopUsbPower (mUsbStatus.Reason) &&
                  WriteUsbPowerRegister (HUSB311_ADDRESS, HUSB311_ROLE_CTRL, HUSB311_ROLE_RP, 1))
@@ -514,7 +721,11 @@ MaintainUsbPower (
     case VITA_USB_PORT_WAIT_RD:
       if (Present) {
         StopUsbPower (VITA_USB_PORT_EXTERNAL_VBUS);
-      } else if ((Role == mUsbBootRole) && !mUsbRequireUnplug) {
+      } else if ((Role != 0) && !mUsbRequireUnplug) {
+        // Either way up. The SuperSpeed lanes are set for the pin chosen
+        // at boot, so a plug the other way round runs at USB 2.0 speed,
+        // which uses the same two data pins in both orientations.
+        mUsbActiveRole = Role;
         if (WriteUsbPowerRegister (HUSB311_ADDRESS, HUSB311_ROLE_CTRL, Role, 1) &&
             WriteUsbPowerRegister (HUSB311_ADDRESS, HUSB311_ALERT, HUSB311_CC_CHANGED, 2))
         {
@@ -524,18 +735,19 @@ MaintainUsbPower (
           StopUsbPower (VITA_USB_PORT_IO_ERROR);
         }
       } else if (GetTimeInNanoSecond (Now - mUsbAttachCounter) >= USB_ROLE_WINDOW_NS) {
-        if (Role != mUsbBootRole) {
+        if (Role == 0) {
+          // Nothing on either pin: the faulted device was unplugged.
           mUsbRequireUnplug = FALSE;
         }
 
         // Give a partner acting as a source its own opportunity to attach.
-        StopUsbPower (Role != 0 && Role != mUsbBootRole ? VITA_USB_PORT_WRONG_CC : mUsbStatus.Reason);
+        StopUsbPower (mUsbStatus.Reason);
       }
 
       break;
 
     case VITA_USB_PORT_QUALIFY:
-      if (Present || (Role != mUsbBootRole)) {
+      if (Present || (Role != mUsbActiveRole)) {
         StopUsbPower (Present ? VITA_USB_PORT_EXTERNAL_VBUS : VITA_USB_PORT_CC_CHANGED);
       } else if (GetTimeInNanoSecond (Now - mUsbAttachCounter) >= USB_ATTACH_DEBOUNCE_NS) {
         if (!UpdateUsbPowerRegister (SGM41542_ADDRESS, SGM41542_VOLTAGE, SGM41542_BOOST_MASK, SGM41542_BOOST_5V) ||
@@ -568,6 +780,7 @@ IsUsbPortVariable (
 {
   return (Name != NULL) && (Guid != NULL) && CompareGuid (Guid, &mUsbPortGuid) &&
          ((StrCmp (Name, VITA_USB_PORT_VARIABLE_NAME) == 0) ||
+          (StrCmp (Name, VITA_USB_PD_VARIABLE_NAME) == 0) ||
           (StrCmp (Name, VITA_USB_PORT_STOP_NAME) == 0));
 }
 
@@ -575,11 +788,16 @@ STATIC
 EFI_STATUS
 GetUsbPortStatus (
   IN  BOOLEAN  Stop,
+  IN  BOOLEAN  Pd,
   OUT UINT32   *Attributes OPTIONAL,
   IN OUT UINTN *Size,
   OUT VOID     *Data OPTIONAL
   )
 {
+  VITA_USB_PD_STATUS  Status;
+  UINTN               Wanted;
+  UINT64              Now;
+
   if (!mWindows || !EfiAtRuntime () || (mI2c == NULL)) {
     return EFI_NOT_FOUND;
   }
@@ -588,8 +806,9 @@ GetUsbPortStatus (
     return EFI_INVALID_PARAMETER;
   }
 
-  if (*Size < sizeof (mUsbStatus)) {
-    *Size = sizeof (mUsbStatus);
+  Wanted = Pd ? sizeof (VITA_USB_PD_STATUS) : sizeof (VITA_USB_PORT_STATUS);
+  if (*Size < Wanted) {
+    *Size = Wanted;
     return EFI_BUFFER_TOO_SMALL;
   }
 
@@ -601,25 +820,97 @@ GetUsbPortStatus (
     return EFI_NOT_READY;
   }
 
-  // Both names are synthetic. The stop request also uses GetVariable so
+  // All three names are synthetic. The stop request also uses GetVariable so
   // Windows never has to issue a nonvolatile firmware-variable write.
   if (Stop) {
+    PdStop (FALSE);
+    mPdPolled = FALSE;
     if (mUsbBootRole != 0) {
       // A power transition is not evidence that a faulted adapter was removed.
       StopUsbPower (VITA_USB_PORT_STOPPED);
     }
-  } else {
+  } else if (!Pd) {
+    // The slow poll: Power Delivery cannot be kept up at this rate.
+    PdStop (FALSE);
+    mPdPolled = FALSE;
     MaintainUsbPower ();
+  } else {
+    mPdPolled = TRUE;
+    Now       = NowMs ();
+    if ((mPd.State != PdOff) && (Now - mPdLastFullMs < PD_FULL_CHECK_MS)) {
+      // Polled every few milliseconds: only the ALERT line is looked at,
+      // and I2C is used when it says there is something to read.
+      if (PdAlertAsserted ()) {
+        PdService (&mPd, &mPdHw, Now);
+      }
+    } else {
+      mPdLastFullMs = Now;
+      MaintainUsbPower ();
+    }
   }
 
-  CopyMem (Data, &mUsbStatus, sizeof (mUsbStatus));
+  ZeroMem (&Status, sizeof (Status));
+  CopyMem (&Status, &mUsbStatus, sizeof (mUsbStatus));
+  if (Pd) {
+    Status.Version = VITA_USB_PD_VERSION;
+    if (mPd.State == PdReady) {
+      Status.State = VITA_USB_PORT_PD_SINK;
+    } else if (mPd.State != PdOff) {
+      Status.State = VITA_USB_PORT_PD_WAIT;
+    }
+
+    Status.PdState    = (UINT32)mPd.State;
+    Status.Millivolts = mPd.ContractMv;
+    Status.Milliamps  = mPd.ContractMa;
+    Status.Flags      = (mPd.DataHost ? VITA_USB_PD_FLAG_DATA_HOST : 0) |
+                        (mPd.Flipped ? VITA_USB_PD_FLAG_FLIPPED : 0);
+    Status.CapsSeen   = mPd.CapsSeen;
+    Status.Contracts  = mPd.Contracts;
+    Status.HardResets = mPd.HardResets;
+    Status.TxFailures = mPd.TxFailures;
+    Status.BusErrors  = mPd.BusErrors;
+  }
+
+  CopyMem (Data, &Status, Wanted);
   InterlockedCompareExchange32 (&mUsbPollBusy, 1, 0);
-  *Size = sizeof (mUsbStatus);
+  *Size = Wanted;
   if (Attributes != NULL) {
     *Attributes = EFI_VARIABLE_BOOTSERVICE_ACCESS | EFI_VARIABLE_RUNTIME_ACCESS;
   }
 
   return EFI_SUCCESS;
+}
+
+// Describe an MMIO range to the OS as needed by runtime services (the same
+// steps as RkFvbRt.c).
+STATIC
+EFI_STATUS
+RegisterRuntimeMmio (
+  IN EFI_PHYSICAL_ADDRESS  Base,
+  IN UINT64                Length
+  )
+{
+  EFI_STATUS                       Status;
+  EFI_GCD_MEMORY_SPACE_DESCRIPTOR  Descriptor;
+
+  Status = gDS->AddMemorySpace (EfiGcdMemoryTypeMemoryMappedIo, Base, Length, EFI_MEMORY_UC | EFI_MEMORY_RUNTIME);
+  if (Status == EFI_ACCESS_DENIED) {
+    // Added already, maybe without the runtime capability.
+    Status = gDS->GetMemorySpaceDescriptor (Base, &Descriptor);
+    if (!EFI_ERROR (Status) && ((Descriptor.Capabilities & EFI_MEMORY_RUNTIME) == 0)) {
+      Status = gDS->SetMemorySpaceCapabilities (
+                      Base,
+                      Length,
+                      Descriptor.Capabilities | EFI_MEMORY_UC | EFI_MEMORY_RUNTIME
+                      );
+    }
+  }
+
+  if (!EFI_ERROR (Status)) {
+    Status = gDS->SetMemorySpaceAttributes (Base, Length, EFI_MEMORY_UC | EFI_MEMORY_RUNTIME);
+  }
+
+  return Status;
 }
 
 STATIC
@@ -834,7 +1125,13 @@ GetVariable (
   UINTN                      Wanted;
 
   if (IsUsbPortVariable (Name, Guid)) {
-    return GetUsbPortStatus (StrCmp (Name, VITA_USB_PORT_STOP_NAME) == 0, Attributes, Size, Data);
+    return GetUsbPortStatus (
+             StrCmp (Name, VITA_USB_PORT_STOP_NAME) == 0,
+             StrCmp (Name, VITA_USB_PD_VARIABLE_NAME) == 0,
+             Attributes,
+             Size,
+             Data
+             );
   }
 
   if (!IsTelemetryVariable (Name, Guid)) {
@@ -924,6 +1221,7 @@ SelectOs (
       WriteUsbPowerRegister (HUSB311_ADDRESS, HUSB311_ALERT, HUSB311_CC_CHANGED, 2))
   {
     mUsbBootRole     = Role;
+    mUsbActiveRole   = Role;
     mUsbStatus.BootCc = (Role == HUSB311_ROLE_CC1) ? 1 : 2;
     if (RefreshUsbWatchdog (GetPerformanceCounter ())) {
       mUsbStatus.State = VITA_USB_PORT_SOURCE;
@@ -943,6 +1241,7 @@ ConvertPointers (
   )
 {
   EfiConvertPointer (EFI_OPTIONAL_PTR, (VOID **)&mI2c);
+  EfiConvertPointer (EFI_OPTIONAL_PTR, (VOID **)&mGpio0);
   EfiConvertPointer (0, (VOID **)&mGetVariable);
   EfiConvertPointer (0, (VOID **)&mSetVariable);
 }
@@ -994,6 +1293,18 @@ BatteryRuntimeInitialize (
     if (EFI_ERROR (Status)) {
       DEBUG ((DEBUG_WARN, "Vita Pro USB-C: cannot install parked handoff protocol: %r\n", Status));
     }
+  }
+
+  // The HUSB311 ALERT line, for Power Delivery. Without the runtime
+  // mapping the line cannot be read after ExitBootServices, and Power
+  // Delivery stays off.
+  if (!EFI_ERROR (RegisterRuntimeMmio (GPIO0_BASE, GPIO0_SIZE))) {
+    GpioPinSetFunction (0, GPIO_PIN_PD1, 0);
+    GpioPinSetDirection (0, GPIO_PIN_PD1, GPIO_PIN_INPUT);
+    GpioPinSetPull (0, GPIO_PIN_PD1, GPIO_PIN_PULL_UP);
+    mGpio0 = GPIO0_BASE;
+  } else {
+    DEBUG ((DEBUG_WARN, "Vita Pro USB-C: GPIO0 not mapped for runtime, no Power Delivery\n"));
   }
 
   // The synthetic variable is evaluated on demand. It never occupies NVRAM.

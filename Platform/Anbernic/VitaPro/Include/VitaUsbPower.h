@@ -58,6 +58,9 @@
 #define SGM41542_VREG         0x04
 #define SGM41542_VREG_MASK    (BIT7 | BIT6 | BIT5 | BIT4 | BIT3)
 #define SGM41542_VREG_4V35    (0x0F << 3)                        // 4.352 V
+#define SGM41542_IINDPM_500MA 4
+#define SGM41542_OVP_MASK     (BIT7 | BIT6)   // in SGM41542_VOLTAGE
+#define SGM41542_OVP_14V      (BIT7 | BIT6)   // 6.5 V by default: too low for a 9 V contract
 #define SGM41542_INPUT_DET    0x0E
 #define SGM41542_DPDM_BUSY    BIT7
 // Type-C current the source advertises on CC, as the HUSB311 reports it
