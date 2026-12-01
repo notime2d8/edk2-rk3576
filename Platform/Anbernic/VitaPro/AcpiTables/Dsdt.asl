@@ -56,10 +56,29 @@ DefinitionBlock ("Dsdt.aml", "DSDT", 2, "RKCP  ", "RKVITA  ", 1)
       Name (_UID, Zero)
     }
 
-#if FixedPcdGetBool (PcdAnalogAudioPreset)
-    // SAI1 M0 drives the ES8388 and uses DMA0 requests 2 and 3.
+#if FixedPcdGetBool (PcdAnalogAudioPreset) || FixedPcdGetBool (PcdHdmiAudioPreset)
+    // SAI1 M0 drives the ES8388 and uses DMA0 requests 2 and 3. SAI6, the
+    // HDMI audio interface, uses DMA2 requests 4 and 5 (Sai.asl).
 #define BOARD_DMA0_ONLY
+#if FixedPcdGetBool (PcdHdmiAudioPreset)
+#define BOARD_DMA2_ENABLE
+#endif
 #include "Dma.asl"
+#endif
+
+#if FixedPcdGetBool (PcdHdmiAudioPreset)
+    // SAI6 feeds the HDMI controller's I2S input (mainline rk3576.dtsi
+    // hdmi_sound; the Vita Pro vendor kernel's hdmi-sound on &sai6). The
+    // firmware sets its 12.288 MHz mclk and the controller's audio path at
+    // ExitBootServices (DwHdmiQpAudio.c); _STA reports SAI6 only when that
+    // clock is there. woa-rk3576's rk3xi2sbus and csaudiork3x publish one
+    // fixed-format HDMI render endpoint ("rockchip,tplg" = "hdmi"); the
+    // Mali display driver programs the controller again after each of its
+    // own mode sets and reports HDMI presence to csaudiork3x.
+    include ("Sai.asl")
+#endif
+
+#if FixedPcdGetBool (PcdAnalogAudioPreset)
 #define BOARD_SAI1_TX_ROUTE       0x0123
 #define BOARD_SAI1_RX_ROUTE       0x0123
     include ("Sai1.asl")

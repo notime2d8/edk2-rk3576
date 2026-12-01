@@ -161,6 +161,12 @@
   gRK3588TokenSpaceGuid.PcdRotateNativeBootLogo|TRUE
   gRK3588TokenSpaceGuid.PcdDisplayModePresetDefault|{ 0x00, 0x00, 0x00, 0x80 }
 !if $(RK_DW_HDMI_QP_ENABLE) == TRUE
+  # HDMI audio: at ExitBootServices, mclk_sai6 = 12.288 MHz and, with an
+  # HDMI sink that declares basic audio, the controller's 48 kHz 2-channel
+  # path (DwHdmiQpAudio.c). The DSDT then describes SAI6 and DMA2 for the
+  # woa-rk3576 "hdmi" audio endpoint (Sai.asl). The mclk is set on DSI
+  # boots too, so the endpoint exists when Windows later drives HDMI itself.
+  gRK3588TokenSpaceGuid.PcdHdmiAudioPreset|TRUE
   # Keep the built-in panel available when HDMI has no live hot-plug signal.
   gRK3588TokenSpaceGuid.PcdHdmiRequireLiveHpd|TRUE
   gRK3588TokenSpaceGuid.PcdDisplayConnectors|{CODE({

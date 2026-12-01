@@ -49,6 +49,10 @@
     })
   }
 
+//
+// BOARD_DMA0_ONLY: DMA0 alone.  BOARD_DMA2_ENABLE with it: DMA0 and DMA2
+// (SAI6, the HDMI audio interface, has its requests on DMA2: Sai.asl).
+//
 #ifndef BOARD_DMA0_ONLY
   Device (DMA1)
   {
@@ -81,6 +85,9 @@
       }
     })
   }
+#endif
+
+#if !defined (BOARD_DMA0_ONLY) || defined (BOARD_DMA2_ENABLE)
 
   Device (DMA2)
   {

@@ -43,3 +43,4 @@
   gEfiMdeModulePkgTokenSpaceGuid.PcdSerialRegisterBase
   gRockchipTokenSpaceGuid.PcdRkSdmmcCardDetectBroken
   gRK3576TokenSpaceGuid.PcdAnalogAudioPreset
+  gRK3588TokenSpaceGuid.PcdHdmiAudioPreset
