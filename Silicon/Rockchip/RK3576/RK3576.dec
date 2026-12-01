@@ -295,6 +295,11 @@
   # The I2C bus number (I2cDxe's, as in PcdI2cSlaveBuses) of the same RK806,
   # for RK3576Dxe's CpuMaxFreq.c, which goes through I2cDxe's protocol.
   gRK3576TokenSpaceGuid.PcdRk806I2cBus|1|UINT8|0x00010707
+  # TRUE: Rk806I2cPowerOffDxe makes a restart an OS asks for through
+  # ResetSystem a PMIC restart (RST_FUN = 0, DEV_RST): every rail is cycled,
+  # so the boot medium, the DDR and the PCIe device start as on a cold boot.
+  # Variable writes the OS made that only DRAM holds do not survive it.
+  gRK3576TokenSpaceGuid.PcdRk806RestartOnReset|FALSE|BOOLEAN|0x00010708
 
   # TRUE: RK3576Dxe starts the TSADC sampling at boot and arms the hardware
   # thermal shutdown (PcdTsadcTshutEnable below; no interrupt, no reset

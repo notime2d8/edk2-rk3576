@@ -114,6 +114,12 @@
   # its 32 kHz LPO from the RTC's CLKOUT: the register is battery-backed, so
   # an OS that turned it off would otherwise leave WiFi and Bluetooth dead.
   gRockchipTokenSpaceGuid.PcdRtc8563ClkoutEnable|FALSE|BOOLEAN|0x02000010
+  # TRUE: the board is known to carry the chip at PcdRtc8563Bus/Address and
+  # nothing else can be there.  Registers that are not a valid time (with VL
+  # clear) then no longer rule the chip out: it is kept, and the next
+  # SetTime() rewrites it.  FALSE keeps the cautious check for a board where
+  # the chip is optional.
+  gRockchipTokenSpaceGuid.PcdRtc8563Present|FALSE|BOOLEAN|0x02000011
 
   gRockchipTokenSpaceGuid.PcdRkSdmmcBaseAddress|0x0|UINT32|0x40000030
   gRockchipTokenSpaceGuid.PcdRkSdmmcCardDetectBroken|FALSE|BOOLEAN|0x40000031

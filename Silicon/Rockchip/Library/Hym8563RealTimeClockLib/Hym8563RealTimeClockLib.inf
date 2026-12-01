@@ -37,7 +37,7 @@
 
 [Guids]
   gEfiEventVirtualAddressChangeGuid
-  gRockchipTimeSourceGuid                   ## SOMETIMES_PRODUCES ## Variable:L"TimeSource"
+  gRockchipTimeSourceGuid                   ## SOMETIMES_PRODUCES ## Variable:L"TimeSource", L"Rtc8563Record"
 
 [Protocols]
   gEfiI2cMasterProtocolGuid                 ## CONSUMES
@@ -48,6 +48,7 @@
   gRockchipTokenSpaceGuid.PcdRtc8563Bus
   gRockchipTokenSpaceGuid.PcdRtc8563Address
   gRockchipTokenSpaceGuid.PcdRtc8563ClkoutEnable
+  gRockchipTokenSpaceGuid.PcdRtc8563Present
 
 [BuildOptions]
   *_*_*_CC_FLAGS = -DBUILD_EPOCH=$(SOURCE_DATE_EPOCH)

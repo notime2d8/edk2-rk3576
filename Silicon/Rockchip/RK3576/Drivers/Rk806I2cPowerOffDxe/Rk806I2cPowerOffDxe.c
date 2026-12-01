@@ -32,6 +32,31 @@
  *  the OS becomes a power-off; the next power-on is a cold start with the
  *  PMIC back at its defaults.
  *
+ *  On a board that sets PcdRk806RestartOnReset, a restart an OS asks for
+ *  through ResetSystem (cold or warm, after ExitBootServices) is made by the
+ *  PMIC instead of by the SoC alone: PWRCTRL1 goes back to "null" first, so
+ *  that GPIO0_A3 floating high while the SoC resets cannot be taken for a
+ *  power-off request, then RST_FUN = 0 ("restart PMU") and DEV_RST, as the
+ *  losrock BSP kernel does for "rockchip,restart-via-pmic".  Every rail goes
+ *  down and comes back in the PMIC's power-on sequence, so the SD card, the
+ *  DDR and the PCIe module start as on a cold boot.  If any write fails, or
+ *  the PMIC does not act within 500 ms, the original ResetSystem runs as
+ *  before.  It is not done before ExitBootServices: the firmware's own
+ *  resets go through the reset notifications first (the NV store dump), and
+ *  this wrapper sits in front of them.  It is not done for a
+ *  platform-specific reset either: the MaskROM request is a PMU register
+ *  that a power cycle clears.  It only helps if the OS restarts through
+ *  ResetSystem; one that calls PSCI SYSTEM_RESET itself never gets here
+ *  (Rk806BootRecord's ON_SOURCE shows which it was).
+ *
+ *  What that entry check found is also kept in the volatile variable
+ *  Rk806BootRecord (boot-services and runtime access), with SYS_CFG3 (RST_FUN
+ *  in bits 7:6: what the PMIC does when the SoC's reset output pulls its
+ *  RESETB) and the PMIC's ON_SOURCE and OFF_SOURCE: why it last switched on
+ *  and off.  Read from the OS after a restart, it tells whether that restart
+ *  went through the PMIC (rails cycled) or left it alone, and after a restart
+ *  that did not come back, whether the PMIC had switched the board off.
+ *
  *  With "Power button" on in setup (PcdAcpiPwrKey) this driver also
  *  gets the PMIC's interrupt ready for woa-rk3576 rk806pwrkey
  *  (AcpiTables/PwrKey.asl): at boot GPIO0_A6, the PMIC INT line on every
@@ -52,6 +77,7 @@
 #include <Uefi.h>
 #include <Guid/EventGroup.h>
 #include <Library/BaseLib.h>
+#include <Library/BaseMemoryLib.h>
 #include <Library/DebugLib.h>
 #include <Library/IoLib.h>
 #include <Library/PcdLib.h>
@@ -97,6 +123,10 @@
 #define RK806_SLEEP_CONFIG0  0x62
 #define RK806_SYS_CFG3       0x72
 #define RK806_DEV_OFF        BIT0
+#define RK806_DEV_RST        BIT5
+#define RK806_RST_FUN        (BIT7 | BIT6)   // 0 = restart the PMU
+#define RK806_ON_SOURCE      0x74
+#define RK806_OFF_SOURCE     0x75
 #define RK806_PWRCTRL1_FUN   0x07
 #define RK806_FUN_NULL       0
 #define RK806_FUN_POWOFF     2
@@ -128,6 +158,37 @@ STATIC EFI_RESET_SYSTEM  mOriginalResetSystem;
 STATIC EFI_EVENT         mVirtualAddressChangeEvent;
 STATIC EFI_EVENT         mExitBootServicesEvent;
 STATIC BOOLEAN           mPwrKey;
+
+//
+// Rk806BootRecord {c5f2121d-b3c8-45fe-95ab-6eea141e457f}: how this boot
+// found the PMIC and GPIO0_A3, before anything here wrote to either.
+//
+#define RK806_RECORD_NAME       L"Rk806BootRecord"
+#define RK806_RECORD_SIGNATURE  SIGNATURE_32 ('R', '8', '0', '6')
+
+#define RK806_RECORD_PMIC_OK     BIT0   // SLEEP_CONFIG0 was read
+#define RK806_RECORD_ARMED       BIT1   // PWRCTRL1 was still "power off": the reset left the PMIC's registers alone
+#define RK806_RECORD_PIN_GPIO    BIT2   // GPIO0_A3 mux was GPIO
+#define RK806_RECORD_PIN_OUT     BIT3   // GPIO0_A3 was an output
+#define RK806_RECORD_PIN_DR      BIT4   // GPIO0_A3 output register was high
+#define RK806_RECORD_PIN_LEVEL   BIT5   // GPIO0_A3 read high
+#define RK806_RECORD_SOURCES_OK  BIT6   // SYS_CFG3, ON_SOURCE and OFF_SOURCE were read
+
+#pragma pack (1)
+typedef struct {
+  UINT32    Signature;
+  UINT8     Flags;          // RK806_RECORD_*
+  UINT8     SleepConfig0;   // 0x62 at entry
+  UINT8     SysCfg3;        // 0x72 at entry
+  UINT8     OnSource;       // 0x74 at entry
+  UINT8     OffSource;      // 0x75 at entry
+  UINT8     Reserved[3];
+} RK806_BOOT_RECORD;
+#pragma pack ()
+
+STATIC EFI_GUID  mRk806RecordGuid = {
+  0xc5f2121d, 0xb3c8, 0x45fe, { 0x95, 0xab, 0x6e, 0xea, 0x14, 0x1e, 0x45, 0x7f }
+};
 
 STATIC
 EFI_STATUS
@@ -259,6 +320,48 @@ Rk806PowerOff (
   return Status;
 }
 
+/**
+  Restart through the PMIC: every rail off and on again.  Returns only if
+  the PMIC could not be told, or did not act.
+**/
+STATIC
+VOID
+Rk806Restart (
+  VOID
+  )
+{
+  UINT8  Sleep0;
+  UINT8  Cfg3;
+
+  if (EFI_ERROR (Rk806Read (RK806_SLEEP_CONFIG0, &Sleep0)) ||
+      EFI_ERROR (Rk806Read (RK806_SYS_CFG3, &Cfg3)))
+  {
+    return;
+  }
+
+  //
+  // Disarm first.  From here on the level of GPIO0_A3 means nothing to the
+  // PMIC, whichever way the reset is made in the end.
+  //
+  if ((Sleep0 & RK806_PWRCTRL1_FUN) != RK806_FUN_NULL) {
+    if (EFI_ERROR (Rk806Write (RK806_SLEEP_CONFIG0, Sleep0 & ~RK806_PWRCTRL1_FUN))) {
+      return;
+    }
+  }
+
+  Cfg3 &= ~(RK806_RST_FUN | RK806_DEV_RST | RK806_DEV_OFF);
+  if (EFI_ERROR (Rk806Write (RK806_SYS_CFG3, Cfg3)) ||
+      EFI_ERROR (Rk806Write (RK806_SYS_CFG3, Cfg3 | RK806_DEV_RST)))
+  {
+    return;
+  }
+
+  //
+  // The rails go down within a few ms.
+  //
+  MicroSecondDelay (500 * 1000);
+}
+
 STATIC
 VOID
 EFIAPI
@@ -276,6 +379,10 @@ Rk806ResetSystem (
     if (!EfiAtRuntime ()) {
       DEBUG ((DEBUG_ERROR, "Rk806PowerOff: DEV_OFF write %r, PMIC did not cut power, trying PSCI\n", Status));
     }
+  } else if (FixedPcdGetBool (PcdRk806RestartOnReset) && EfiAtRuntime () &&
+             ((ResetType == EfiResetCold) || (ResetType == EfiResetWarm)))
+  {
+    Rk806Restart ();
   }
 
   mOriginalResetSystem (ResetType, ResetStatus, DataSize, ResetData);
@@ -393,18 +500,65 @@ Rk806DisarmAtBoot (
   VOID
   )
 {
-  UINT8   Sleep0;
-  UINT32  Dr, Ddr, Ext, Mux;
+  UINT8              Sleep0;
+  UINT32             Dr, Ddr, Ext, Mux;
+  RK806_BOOT_RECORD  Record;
+  EFI_STATUS         Status;
 
   Dr  = MmioRead32 (GPIO0_BASE + GPIO_SWPORT_DR_L);
   Ddr = MmioRead32 (GPIO0_BASE + GPIO_SWPORT_DDR_L);
   Ext = MmioRead32 (GPIO0_BASE + GPIO_EXT_PORT);
   Mux = MmioRead32 (PMU0_IOC_GPIO0A_IOMUX_SEL_L);
 
-  if (EFI_ERROR (Rk806Read (RK806_SLEEP_CONFIG0, &Sleep0))) {
+  ZeroMem (&Record, sizeof (Record));
+  Record.Signature = RK806_RECORD_SIGNATURE;
+  Record.Flags     = (UINT8)((((Mux >> 12) & 0xF) == 0 ? RK806_RECORD_PIN_GPIO : 0) |
+                             ((Ddr & GPIO0_A3) != 0 ? RK806_RECORD_PIN_OUT : 0) |
+                             ((Dr & GPIO0_A3) != 0 ? RK806_RECORD_PIN_DR : 0) |
+                             ((Ext & GPIO0_A3) != 0 ? RK806_RECORD_PIN_LEVEL : 0));
+
+  Status = Rk806Read (RK806_SLEEP_CONFIG0, &Sleep0);
+  if (!EFI_ERROR (Status)) {
+    Record.SleepConfig0 = Sleep0;
+    Record.Flags       |= RK806_RECORD_PMIC_OK;
+    if ((Sleep0 & RK806_PWRCTRL1_FUN) == RK806_FUN_POWOFF) {
+      Record.Flags |= RK806_RECORD_ARMED;
+    }
+
+    //
+    // Reads only.  U-Boot and Linux read the two source registers at every
+    // start as well.
+    //
+    if (!EFI_ERROR (Rk806Read (RK806_SYS_CFG3, &Record.SysCfg3)) &&
+        !EFI_ERROR (Rk806Read (RK806_ON_SOURCE, &Record.OnSource)) &&
+        !EFI_ERROR (Rk806Read (RK806_OFF_SOURCE, &Record.OffSource)))
+    {
+      Record.Flags |= RK806_RECORD_SOURCES_OK;
+    }
+  }
+
+  gRT->SetVariable (
+         RK806_RECORD_NAME,
+         &mRk806RecordGuid,
+         EFI_VARIABLE_BOOTSERVICE_ACCESS | EFI_VARIABLE_RUNTIME_ACCESS,
+         sizeof (Record),
+         &Record
+         );
+
+  if (EFI_ERROR (Status)) {
     DEBUG ((DEBUG_WARN, "Rk806PowerOff: PMIC not answering at entry\n"));
     return;
   }
+
+  DEBUG ((
+    DEBUG_INFO,
+    "Rk806PowerOff: at entry SYS_CFG3 0x%02x (RST_FUN %u) ON_SOURCE 0x%02x OFF_SOURCE 0x%02x%a\n",
+    Record.SysCfg3,
+    Record.SysCfg3 >> 6,
+    Record.OnSource,
+    Record.OffSource,
+    ((Record.Flags & RK806_RECORD_SOURCES_OK) != 0) ? "" : " (not all read)"
+    ));
 
   DEBUG ((
     DEBUG_INFO,

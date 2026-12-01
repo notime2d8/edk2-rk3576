@@ -27,6 +27,7 @@
 
 [LibraryClasses]
   BaseLib
+  BaseMemoryLib
   DebugLib
   IoLib
   PcdLib
@@ -47,6 +48,7 @@
   gRK3576TokenSpaceGuid.PcdRk806I2cBase
   gRK3576TokenSpaceGuid.PcdRk806I2cAddress
   gRK3576TokenSpaceGuid.PcdAcpiPwrKeySupported
+  gRK3576TokenSpaceGuid.PcdRk806RestartOnReset
 
 [Pcd]
   gRK3576TokenSpaceGuid.PcdAcpiPwrKey

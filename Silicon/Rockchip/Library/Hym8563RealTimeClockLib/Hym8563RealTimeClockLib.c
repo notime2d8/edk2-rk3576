@@ -47,6 +47,26 @@
  *  its bus or with something else at that address still boots with the
  *  virtual clock it had before.
  *
+ *  Two things soften that, because a boot on the virtual clock hands the OS
+ *  the firmware's build date as the time of day:
+ *
+ *    - A read that fails at boot is tried again (RTC_BOOT_ATTEMPTS), and a
+ *      chip that did not answer the check is checked again on the next few
+ *      GetTime()/SetTime() calls made before ExitBootServices.  The check
+ *      is the first transfer on its bus after a reset, so it is the one
+ *      that meets a bus another device still holds.
+ *    - On a board that sets PcdRtc8563Present (the chip is soldered on and
+ *      nothing else can be at its address), registers that are not a valid
+ *      time with VL clear no longer rule the chip out for good: it is kept,
+ *      reported from the virtual clock like a chip with VL set, and the
+ *      next SetTime() rewrites all seven time registers.  Without that a
+ *      single bad write left the chip unused on every later boot, since
+ *      nothing the firmware does could repair it.
+ *
+ *  What the check found, and why GetTime() last fell back, is kept in the
+ *  volatile variable Rtc8563Record (gRockchipTimeSourceGuid, readable by the
+ *  OS), so that a wrong clock can be explained without a serial console.
+ *
  *  Time zone and daylight are handled as in EmbeddedPkg's
  *  VirtualRealTimeClockLib: the chip holds UTC, and a time passed with a
  *  time zone is converted to UTC before it is written.  A caller that passes
@@ -116,6 +136,53 @@
 #define RTC_LAST_YEAR  2099
 
 //
+// Attempts per read of the time registers, the pause between them, and how
+// many more times a chip that did not answer at boot is checked.
+//
+#define RTC_BOOT_ATTEMPTS     3
+#define RTC_RUNTIME_ATTEMPTS  2
+#define RTC_RETRY_DELAY_US    5000
+#define RTC_LATE_PROBES       4
+
+//
+// Rtc8563Record: volatile, boot-services and runtime access, written at
+// boot only.  One record, replaced as the boot goes on.
+//
+#define RTC_RECORD_NAME        L"Rtc8563Record"
+#define RTC_RECORD_ATTRIBUTES  (EFI_VARIABLE_BOOTSERVICE_ACCESS | EFI_VARIABLE_RUNTIME_ACCESS)
+#define RTC_RECORD_SIGNATURE   SIGNATURE_32 ('R', 'T', 'C', '1')
+
+#define RTC_STATE_NOT_PROBED     0   // the bus never came up
+#define RTC_STATE_VALID          1   // chip used, time valid at the check
+#define RTC_STATE_LOST           2   // chip used, VL or STOP set at the check
+#define RTC_STATE_BAD_TIME_KEPT  3   // chip used, registers not a time (PcdRtc8563Present)
+#define RTC_STATE_NO_ANSWER      4   // the read failed: chip not used
+#define RTC_STATE_TEST_MODE      5   // control 1 TEST set: chip not used
+#define RTC_STATE_BAD_TIME       6   // registers not a time, VL clear: chip not used
+
+#define RTC_FALLBACK_NONE      0   // GetTime() has not fallen back this boot
+#define RTC_FALLBACK_NO_CHIP   1   // no chip accepted by the check
+#define RTC_FALLBACK_READ      2   // the read failed
+#define RTC_FALLBACK_CTL1      3   // TEST or STOP set
+#define RTC_FALLBACK_VL        4   // VL set
+#define RTC_FALLBACK_BAD_TIME  5   // registers not a valid time
+
+#pragma pack (1)
+typedef struct {
+  UINT32    Signature;
+  UINT8     Bus;
+  UINT8     Address;
+  UINT8     State;         // RTC_STATE_*, from the last check
+  UINT8     Probes;        // checks made this boot
+  UINT8     Fallback;      // RTC_FALLBACK_*, the last reason at boot time
+  UINT8     ReadErrors;    // boot-time reads that failed after every attempt
+  UINT8     Regs[9];       // registers 0x00..0x08 as the last check read them
+  UINT8     Reserved;
+  UINT32    LastError;     // EFI_STATUS of the last failed read, error bit in bit 31
+} RTC_RECORD;
+#pragma pack ()
+
+//
 // Registers 0x00..0x08 as read in one transfer.
 //
 typedef struct {
@@ -151,6 +218,59 @@ STATIC VOID       *mI2cMasterRegistration;
 STATIC VOID       *mOsNotifyRegistration;
 STATIC EFI_EVENT  mVirtualAddrChangeEvent;
 STATIC BOOLEAN    mReportedFallback;
+
+//
+// The bus's master when the chip did not answer the check, for the later
+// checks.  Boot time only: never converted, never used at runtime.
+//
+STATIC EFI_I2C_MASTER_PROTOCOL  *mI2cCandidate;
+STATIC UINTN                    mLateProbes;
+STATIC BOOLEAN                  mProbing;
+
+STATIC RTC_RECORD  mRecord = {
+  RTC_RECORD_SIGNATURE,
+  RTC_BUS,
+  RTC_ADDRESS,
+  RTC_STATE_NOT_PROBED
+};
+
+/**
+  Publish the record.  Boot time only.
+**/
+STATIC
+VOID
+RtcRecordSave (
+  VOID
+  )
+{
+  if (EfiAtRuntime ()) {
+    return;
+  }
+
+  EfiSetVariable (
+    RTC_RECORD_NAME,
+    &gRockchipTimeSourceGuid,
+    RTC_RECORD_ATTRIBUTES,
+    sizeof (mRecord),
+    &mRecord
+    );
+}
+
+STATIC
+VOID
+RtcRecordError (
+  IN EFI_STATUS  Status
+  )
+{
+  if (EfiAtRuntime ()) {
+    return;
+  }
+
+  mRecord.LastError = (UINT32)(Status & 0x7FFFFFFF) | BIT31;
+  if (mRecord.ReadErrors != MAX_UINT8) {
+    mRecord.ReadErrors++;
+  }
+}
 
 /**
   Tell the About page where the clock comes from (Guid/TimeSource.h).
@@ -342,7 +462,7 @@ BinToBcd (
 
 STATIC
 EFI_STATUS
-RtcReadRegs (
+RtcReadRegsOnce (
   IN  EFI_I2C_MASTER_PROTOCOL  *Master,
   OUT RTC_REGS                 *Regs
   )
@@ -370,6 +490,41 @@ RtcReadRegs (
                      );
   if (!EFI_ERROR (Status) && (Packet.Operation[1].LengthInBytes != sizeof (*Regs))) {
     Status = EFI_DEVICE_ERROR;
+  }
+
+  return Status;
+}
+
+/**
+  Read registers 0x00..0x08, trying again after a failed transfer.  Reading
+  has no side effect on the chip, so a repeat is safe.  EFI_NOT_READY (the
+  bus is in use by another runtime service, and I2cDxe has waited for it
+  already) is returned at once.
+**/
+STATIC
+EFI_STATUS
+RtcReadRegs (
+  IN  EFI_I2C_MASTER_PROTOCOL  *Master,
+  OUT RTC_REGS                 *Regs
+  )
+{
+  EFI_STATUS  Status;
+  UINTN       Attempts;
+  UINTN       Attempt;
+
+  Attempts = EfiAtRuntime () ? RTC_RUNTIME_ATTEMPTS : RTC_BOOT_ATTEMPTS;
+
+  for (Attempt = 1; ; Attempt++) {
+    Status = RtcReadRegsOnce (Master, Regs);
+    if (!EFI_ERROR (Status) || (Status == EFI_NOT_READY) || (Attempt >= Attempts)) {
+      break;
+    }
+
+    MicroSecondDelay (RTC_RETRY_DELAY_US);
+  }
+
+  if (EFI_ERROR (Status) && (Status != EFI_NOT_READY)) {
+    RtcRecordError (Status);
   }
 
   return Status;
@@ -534,14 +689,28 @@ RtcOwnedByOs (
 STATIC
 VOID
 ReportFallback (
+  IN UINT8        Code,
   IN CONST CHAR8  *Why,
   IN UINTN        Value
   )
 {
   //
-  // Once per boot, and never at runtime: the serial port is not mapped.
+  // Never at runtime: the serial port is not mapped, and the record is
+  // written at boot only.
   //
-  if (mReportedFallback || EfiAtRuntime ()) {
+  if (EfiAtRuntime ()) {
+    return;
+  }
+
+  if (mRecord.Fallback != Code) {
+    mRecord.Fallback = Code;
+    RtcRecordSave ();
+  }
+
+  //
+  // The message once per boot.
+  //
+  if (mReportedFallback) {
     return;
   }
 
@@ -553,6 +722,12 @@ ReportFallback (
     (UINT64)Value
     ));
 }
+
+STATIC
+VOID
+RtcLateProbe (
+  VOID
+  );
 
 /**
   Returns the current time and date information, and the time-keeping
@@ -581,6 +756,8 @@ LibGetTime (
     return EFI_UNSUPPORTED;
   }
 
+  RtcLateProbe ();
+
   //
   // RealTimeClockRuntimeDxe fills these in from its settings before calling.
   //
@@ -601,16 +778,19 @@ LibGetTime (
     }
 
     if (EFI_ERROR (Status)) {
-      ReportFallback ("read failed", (UINTN)Status);
+      ReportFallback (RTC_FALLBACK_READ, "read failed", (UINTN)Status);
     } else if ((Regs.Ctl1 & (RTC_CTL1_TEST | RTC_CTL1_STOP)) != 0) {
-      ReportFallback ("control 1 has TEST or STOP set", Regs.Ctl1);
+      ReportFallback (RTC_FALLBACK_CTL1, "control 1 has TEST or STOP set", Regs.Ctl1);
     } else if ((Regs.Seconds & RTC_SEC_VL) != 0) {
-      ReportFallback ("VL set: the clock lost power, its time is not valid", Regs.Seconds);
+      ReportFallback (RTC_FALLBACK_VL, "VL set: the clock lost power, its time is not valid", Regs.Seconds);
     } else if (!RtcDecode (&Regs, &Utc)) {
-      ReportFallback ("time registers are not a valid time, seconds", Regs.Seconds);
+      ReportFallback (RTC_FALLBACK_BAD_TIME, "time registers are not a valid time, seconds", Regs.Seconds);
     } else {
       UtcEpoch = EfiTimeToEpoch (&Utc);
     }
+  } else if (!EfiAtRuntime () && (mRecord.Fallback != RTC_FALLBACK_NO_CHIP)) {
+    mRecord.Fallback = RTC_FALLBACK_NO_CHIP;
+    RtcRecordSave ();
   }
 
   if (UtcEpoch == 0) {
@@ -663,6 +843,8 @@ LibSetTime (
   if (Time->Year < 1971) {
     return EFI_INVALID_PARAMETER;
   }
+
+  RtcLateProbe ();
 
   UtcEpoch = LocalToUtcEpoch (Time);
 
@@ -735,6 +917,12 @@ LibSetTime (
   //
   mReportedFallback = FALSE;
   RtcSetTimeSource (ROCKCHIP_TIME_SOURCE_RTC);
+  if (!EfiAtRuntime ()) {
+    mRecord.State    = RTC_STATE_VALID;
+    mRecord.Fallback = RTC_FALLBACK_NONE;
+    RtcRecordSave ();
+  }
+
   return EFI_SUCCESS;
 }
 
@@ -821,9 +1009,12 @@ RtcEnsureClkout (
 /**
   Check the chip on its bus, once, when I2cDxe has brought the bus up.
   Reads only, except for CLKOUT on a board that asks for it.
+
+  @retval TRUE   The chip did not answer: worth another check later.
+  @retval FALSE  The chip was accepted, or ruled out for this boot.
 **/
 STATIC
-VOID
+BOOLEAN
 RtcProbe (
   IN EFI_I2C_MASTER_PROTOCOL  *Master
   )
@@ -833,8 +1024,14 @@ RtcProbe (
   EFI_TIME    Utc;
   BOOLEAN     TimeValid;
 
+  if (mRecord.Probes != MAX_UINT8) {
+    mRecord.Probes++;
+  }
+
   Status = RtcReadRegs (Master, &Regs);
   if (EFI_ERROR (Status)) {
+    mRecord.State = RTC_STATE_NO_ANSWER;
+    RtcRecordSave ();
     DEBUG ((
       DEBUG_WARN,
       "Hym8563Rtc: no answer from I2C%u 0x%02x (%r); using the virtual clock\n",
@@ -842,10 +1039,14 @@ RtcProbe (
       RTC_ADDRESS,
       Status
       ));
-    return;
+    return TRUE;
   }
 
+  CopyMem (mRecord.Regs, &Regs, sizeof (mRecord.Regs));
+
   if ((Regs.Ctl1 & RTC_CTL1_TEST) != 0) {
+    mRecord.State = RTC_STATE_TEST_MODE;
+    RtcRecordSave ();
     DEBUG ((
       DEBUG_WARN,
       "Hym8563Rtc: I2C%u 0x%02x control 1 = 0x%02x (TEST set): not an RTC in normal mode, not used\n",
@@ -853,7 +1054,7 @@ RtcProbe (
       RTC_ADDRESS,
       Regs.Ctl1
       ));
-    return;
+    return FALSE;
   }
 
   TimeValid = RtcDecode (&Regs, &Utc);
@@ -862,7 +1063,7 @@ RtcProbe (
     DEBUG ((
       DEBUG_WARN,
       "Hym8563Rtc: I2C%u 0x%02x registers %02x %02x %02x %02x %02x %02x %02x %02x %02x"
-      " are not a time and VL is clear: not used\n",
+      " are not a time and VL is clear: %a\n",
       RTC_BUS,
       RTC_ADDRESS,
       Regs.Ctl1,
@@ -873,9 +1074,15 @@ RtcProbe (
       Regs.Days,
       Regs.Weekdays,
       Regs.Months,
-      Regs.Years
+      Regs.Years,
+      FixedPcdGetBool (PcdRtc8563Present) ?
+      "kept (the board has the chip), virtual clock until SetTime" : "not used"
       ));
-    return;
+    if (!FixedPcdGetBool (PcdRtc8563Present)) {
+      mRecord.State = RTC_STATE_BAD_TIME;
+      RtcRecordSave ();
+      return FALSE;
+    }
   }
 
   if (TimeValid) {
@@ -895,7 +1102,7 @@ RtcProbe (
       ((Regs.Seconds & RTC_SEC_VL) != 0) ? ", VL set (time not valid)" : "",
       ((Regs.Ctl1 & RTC_CTL1_STOP) != 0) ? ", STOP set" : ""
       ));
-  } else {
+  } else if ((Regs.Seconds & RTC_SEC_VL) != 0) {
     DEBUG ((
       DEBUG_INFO,
       "Hym8563Rtc: I2C%u 0x%02x ctl1 0x%02x ctl2 0x%02x, VL set and no valid time:"
@@ -911,14 +1118,48 @@ RtcProbe (
   //
   // The same tests GetTime() makes before it believes the chip.
   //
-  RtcSetTimeSource (
-    (((Regs.Seconds & RTC_SEC_VL) == 0) && ((Regs.Ctl1 & RTC_CTL1_STOP) == 0) && TimeValid) ?
-    ROCKCHIP_TIME_SOURCE_RTC : ROCKCHIP_TIME_SOURCE_RTC_LOST
-    );
+  if (((Regs.Seconds & RTC_SEC_VL) == 0) && ((Regs.Ctl1 & RTC_CTL1_STOP) == 0) && TimeValid) {
+    mRecord.State = RTC_STATE_VALID;
+    RtcSetTimeSource (ROCKCHIP_TIME_SOURCE_RTC);
+  } else {
+    mRecord.State = (((Regs.Seconds & RTC_SEC_VL) == 0) && !TimeValid) ?
+                    RTC_STATE_BAD_TIME_KEPT : RTC_STATE_LOST;
+    RtcSetTimeSource (ROCKCHIP_TIME_SOURCE_RTC_LOST);
+  }
+
+  mRecord.Fallback = RTC_FALLBACK_NONE;
+  RtcRecordSave ();
 
   if (FixedPcdGetBool (PcdRtc8563ClkoutEnable)) {
     RtcEnsureClkout (Master);
   }
+
+  return FALSE;
+}
+
+/**
+  Check again a chip that did not answer when its bus came up.  Called from
+  GetTime() and SetTime(), before ExitBootServices only, a few times at most.
+**/
+STATIC
+VOID
+RtcLateProbe (
+  VOID
+  )
+{
+  if ((mI2cMaster != NULL) || (mI2cCandidate == NULL) || mProbing ||
+      (mLateProbes >= RTC_LATE_PROBES) || EfiAtRuntime ())
+  {
+    return;
+  }
+
+  mProbing = TRUE;
+  mLateProbes++;
+  if (!RtcProbe (mI2cCandidate)) {
+    mI2cCandidate = NULL;
+  }
+
+  mProbing = FALSE;
 }
 
 STATIC
@@ -960,7 +1201,12 @@ RockchipI2cMasterRegistrationEvent (
     }
 
     gBS->CloseEvent (Event);
-    RtcProbe (Master);
+    mProbing = TRUE;
+    if (RtcProbe (Master)) {
+      mI2cCandidate = Master;
+    }
+
+    mProbing = FALSE;
     return;
   }
 }

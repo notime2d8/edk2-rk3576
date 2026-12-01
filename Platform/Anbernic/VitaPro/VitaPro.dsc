@@ -77,6 +77,10 @@
   gRockchipTokenSpaceGuid.PcdI2cSlaveBuses|{ 1, 6, 6, 6 }
   gRockchipTokenSpaceGuid.PcdI2cSlaveBusesRuntimeSupport|{ TRUE, TRUE, TRUE, TRUE }
   gRockchipTokenSpaceGuid.PcdRtc8563Bus|6
+  # The HYM8563 is soldered on (BSP rk3576-rg-vita-pro.dts, &i2c6 hym8563@51):
+  # keep it even when its registers are not a valid time, so SetTime can
+  # repair it.
+  gRockchipTokenSpaceGuid.PcdRtc8563Present|TRUE
   # PSCI SYSTEM_OFF only raises PWR_CTRL1, which the RK806 ignores unless
   # told otherwise; see Rk806I2cPowerOffDxe. A Windows shutdown otherwise
   # stops the SoC and leaves the board powered. The Vita's BSP device tree
@@ -86,6 +90,9 @@
   gRK3576TokenSpaceGuid.PcdRk806I2cBase|0x2AC40000
   gRK3576TokenSpaceGuid.PcdRk806I2cAddress|0x23
   gRK3576TokenSpaceGuid.PcdRk806I2cBus|1
+  # Restart hang test: an OS restart through ResetSystem power-cycles every
+  # rail through the RK806 instead of resetting the SoC alone.
+  gRK3576TokenSpaceGuid.PcdRk806RestartOnReset|TRUE
   gRK3576TokenSpaceGuid.PcdAcpiPwrKeySupported|TRUE
   gRK3576TokenSpaceGuid.PcdAcpiPwrKeyDefault|1
 !if $(VITA_CPU_TEST) == CPU1608
