@@ -77,8 +77,11 @@ SdhciEmmcIoMux (
 
 /* TD4310 power, reset and video timing from the Linux Vita Pro panel driver. */
 STATIC UINT8  mPanelInit[] = {
-  0x05, 50, 1, 0x11,   // DCS Exit Sleep Mode
-  0x05, 50, 1, 0x29,   // DCS Set Display On
+  // Test, December 1, 2026: the vendor (Android) DTS's panel-init-sequence,
+  // Display On before Exit Sleep with 100 ms after each.  Before: 0x11 then
+  // 0x29 with 50 ms each.
+  0x05, 100, 1, 0x29,  // DCS Set Display On
+  0x05, 100, 1, 0x11,  // DCS Exit Sleep Mode
 };
 
 STATIC
@@ -538,11 +541,13 @@ PreparePanel (
   SetGpioOutput (0, GPIO_PIN_PB0, TRUE);   // LCD VDD
   SetGpioOutput (0, GPIO_PIN_PD0, FALSE);  // Touch reset, active low
   SetGpioOutput (0, GPIO_PIN_PB1, TRUE);   // LCD enable
-  MicroSecondDelay (120000);
+  // Test, December 1, 2026: the vendor DTS's delays (prepare 50 ms, reset
+  // 10 ms, init 50 ms).  Before: 120, 10, 220 ms.
+  MicroSecondDelay (50000);
   SetGpioOutput (0, GPIO_PIN_PB5, FALSE);  // active-low reset
   MicroSecondDelay (10000);
   GpioPinWrite (0, GPIO_PIN_PB5, TRUE);
-  MicroSecondDelay (220000);
+  MicroSecondDelay (50000);
   GpioPinWrite (0, GPIO_PIN_PD0, TRUE);
 
   // PWM1 channel 3, GPIO2_C4 function 13, 25 us period in the Vita Pro DTS.
@@ -562,8 +567,11 @@ STATIC ROCKCHIP_DSI_PANEL_PROTOCOL  mPanel = {
   .DsiId              = 0,
   .DsiLanes           = 4,
   .DsiFlags           = MIPI_DSI_MODE_VIDEO | MIPI_DSI_MODE_VIDEO_BURST |
-                        MIPI_DSI_MODE_LPM | MIPI_DSI_MODE_EOT_PACKET |
-                        MIPI_DSI_CLOCK_NON_CONTINUOUS,
+                        MIPI_DSI_MODE_LPM | MIPI_DSI_MODE_EOT_PACKET,   // no MIPI_DSI_CLOCK_NON_CONTINUOUS,
+                                                                        // as the vendor DTS: Android runs
+                                                                        // the link with a continuous clock
+                                                                        // (PHY_CLK_CFG 0x600 read on the
+                                                                        // handheld, December 1, 2026)
   .DsiFormat          = MIPI_DSI_FMT_RGB888,
   .InitSequence       = mPanelInit,
   .InitSequenceLength = sizeof (mPanelInit),

@@ -113,6 +113,11 @@ if [ "$BOARD" = vitapro ]; then
     if [ "${2:-}" = hdmi-nldo3-test ]; then
         BUILD_OPTIONS+=(-D VITA_HDMI_NLDO3_TEST=TRUE)
     fi
+    # The panel's video port (VitaPro.dsc): VITA_PANEL_VP=1 puts it on VP1.
+    if [ -n "${VITA_PANEL_VP:-}" ]; then
+        BUILD_OPTIONS+=(-D VITA_PANEL_VP="$VITA_PANEL_VP")
+        FW_REV="${FW_REV}-PanelVp${VITA_PANEL_VP}"
+    fi
     # CPU rail test builds (VitaPro.dsc): VITA_CPU_TEST=CPU1608 or CPU1800RAILS.
     if [ -n "${VITA_CPU_TEST:-}" ]; then
         BUILD_OPTIONS+=(-D VITA_CPU_TEST="$VITA_CPU_TEST")

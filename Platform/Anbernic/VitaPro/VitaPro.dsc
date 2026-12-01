@@ -100,6 +100,26 @@
   # starts only when the power button is held.
   gRK3576TokenSpaceGuid.PcdChargeScreenSupported|TRUE
   gRK3576TokenSpaceGuid.PcdChargeScreenDefault|1
+  # Test (December 1, 2026): the panel's pixel clock from VPLL (140.00 MHz)
+  # instead of CPLL / 8 (125 MHz, 53.6 Hz), for the strip on the panel.
+  # 140 MHz from VPLL sheared the picture with the old init sequence (image
+  # A); the user wants 60 Hz, so it stays on for the vendor init sequence test.
+  gRK3576TokenSpaceGuid.PcdVop2MipiDclkVpll|TRUE
+  # The panel's video port.  VITA_PANEL_VP=1 (scripts/build.sh passes the
+  # environment variable on): the panel on VP1 through Esmart1, as Android
+  # has it on this handheld, which leaves VP0 to HDMI and DisplayPort.  It
+  # needs a Windows display driver that follows the panel's port (Mali
+  # 7.11.44 or later).  Unset or 0: VP0, as before.
+  # The first VP1 build (December 1, 2026) was blank because VP1 was given
+  # Esmart0, which cannot feed it (Vop2Dxe.c Rk3576LayerSelId).
+!ifndef VITA_PANEL_VP
+  DEFINE VITA_PANEL_VP             = 0
+!endif
+!if $(VITA_PANEL_VP) == 1
+  gRK3576TokenSpaceGuid.PcdVop2MipiPort|1
+!else
+  gRK3576TokenSpaceGuid.PcdVop2MipiPort|0
+!endif
 !if $(VITA_CPU_TEST) == CPU1608
   # 0x1A test: the mainline 1608 MHz OPP (A53 750 mV, A72 737.5 mV minimum),
   # at the inherited rails, which read 850 mV on a 1608 MHz boot.

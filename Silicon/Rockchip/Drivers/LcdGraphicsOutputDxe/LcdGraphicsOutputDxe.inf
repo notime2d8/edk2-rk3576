@@ -75,6 +75,7 @@
   gRK3588TokenSpaceGuid.PcdDisplayRotation
 
 [FixedPcd]
+  gRK3576TokenSpaceGuid.PcdVop2MipiPort
   gRK3588TokenSpaceGuid.PcdRotateNativeBootLogo
 
 [Depex]

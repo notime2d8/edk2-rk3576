@@ -617,6 +617,20 @@ static int dw_mipi_dsi2_read_from_fifo(struct dw_mipi_dsi2 *dsi2,
 	return 0;
 }
 
+/*
+ * The initial deskew calibration is sent after phy_power_on; then the
+ * clock type can be the panel's (vendor kernel, dw_mipi_dsi2_clk_management,
+ * called from enable and from every transfer).  A panel without
+ * MIPI_DSI_CLOCK_NON_CONTINUOUS gets a continuous clock, which leaves out
+ * the clock lane's LP/HS transitions on every line.
+ */
+static void dw_mipi_dsi2_clk_management(struct dw_mipi_dsi2 *dsi2)
+{
+	dsi_update_bits(dsi2, DSI2_PHY_CLK_CFG, NON_CONTINUOUS_CLK,
+			(dsi2->mode_flags & MIPI_DSI_CLOCK_NON_CONTINUOUS) ?
+			NON_CONTINUOUS_CLK : 0);
+}
+
 static ssize_t dw_mipi_dsi2_transfer(struct dw_mipi_dsi2 *dsi2,
 				    const struct mipi_dsi_msg *msg)
 {
@@ -625,6 +639,7 @@ static ssize_t dw_mipi_dsi2_transfer(struct dw_mipi_dsi2 *dsi2,
 	int val;
 	u32 mode;
 
+	dw_mipi_dsi2_clk_management(dsi2);
 	dsi_update_bits(dsi2, DSI2_DSI_VID_TX_CFG, LPDT_DISPLAY_CMD_EN,
 			msg->flags & MIPI_DSI_MSG_USE_LPM ?
 			LPDT_DISPLAY_CMD_EN : 0);
@@ -836,6 +851,7 @@ static void dw_mipi_dsi2_enable(struct dw_mipi_dsi2 *dsi2)
 	u32 mode;
 	int ret;
 
+	dw_mipi_dsi2_clk_management(dsi2);
 	dw_mipi_dsi2_ipi_set(dsi2);
 
 	if (dsi2->auto_calc_mode) {
@@ -1156,8 +1172,14 @@ static void dw_mipi_dsi2_phy_clk_mode_cfg(struct dw_mipi_dsi2 *dsi2)
 	u32 esc_clk_div;
 	u32 val = 0;
 
-	if (dsi2->mode_flags & MIPI_DSI_CLOCK_NON_CONTINUOUS)
-		val |= NON_CONTINUOUS_CLK;
+	/*
+	 * clk_type should be NON_CONTINUOUS_CLK before the initial deskew
+	 * calibration is sent (the vendor kernel's dw-mipi-dsi2-rockchip.c);
+	 * dw_mipi_dsi2_clk_management() sets the panel's own type afterwards.
+	 * Setting a continuous clock here, as this port did, left the RG Vita
+	 * Pro's panel blank.
+	 */
+	val |= NON_CONTINUOUS_CLK;
 
 	/* The Escape clock ranges from 1MHz to 20MHz. */
 	esc_clk_div = DIV_ROUND_UP(sys_clk, 20 * 2);

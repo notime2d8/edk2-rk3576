@@ -235,6 +235,20 @@
   gRK3576TokenSpaceGuid.PcdChargeScreenSupported|FALSE|BOOLEAN|0x00010A30
   gRK3576TokenSpaceGuid.PcdChargeScreenDefault|0|UINT8|0x00010A31
   #
+  # MIPI DSI pixel clock from VPLL (Vop2Dxe, Vop2IfConfig).  FALSE: CPLL
+  # divided by a whole number, rounded down in rate, as before (1000 MHz /
+  # 8 = 125 MHz for a 140 MHz panel).  TRUE: VPLL is programmed to a
+  # multiple of the panel's clock, as the vendor kernel does for the
+  # RG Vita Pro (DCLK_VP1_SRC from PLL_VPLL).
+  #
+  gRK3576TokenSpaceGuid.PcdVop2MipiDclkVpll|FALSE|BOOLEAN|0x00010A32
+  #
+  # The VOP2 video port a MIPI DSI panel is driven from.  0: VP0, as
+  # before.  1: VP1, as the vendor kernel has the RG Vita Pro's panel
+  # (dsi_in_vp1); VP1 is a one-pixel-per-clock port, VP0 is not.
+  #
+  gRK3576TokenSpaceGuid.PcdVop2MipiPort|0|UINT8|0x00010A33
+  #
   # SD card UHS-I (SDR50/SDR104) for an ACPI OS (setup option PcdSdUhs,
   # default PcdSdUhsDefault, off; shown only where PcdSdUhsSupported is
   # TRUE).  It needs a board whose vqmmc is an RK806 PLDO the OS driver can

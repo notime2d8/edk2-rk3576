@@ -465,6 +465,18 @@ SetupDisplay (
   //
   CrtcState->CrtcID             = 0;
   DisplayState->VpsConfigModeID = 0;
+  //
+  // PcdVop2MipiPort 1: a MIPI DSI panel on VP1, as the vendor kernel drives
+  // the RG Vita Pro's.  No fixed plane configuration then: the VOP2 driver's
+  // plane policy gives each enabled port an Esmart window that can feed it
+  // (Esmart1 on VP1; Esmart0 cannot, see Vop2Dxe.c Rk3576LayerSelId).
+  //
+  if (((ConnectorState->OutputInterface & VOP_OUTPUT_IF_MIPI0) != 0) &&
+      (FixedPcdGet8 (PcdVop2MipiPort) == 1))
+  {
+    CrtcState->CrtcID             = 1;
+    DisplayState->VpsConfigModeID = -1;
+  }
 
   //
   // Use RGB888_1X24 by default as it's the most compatible.
