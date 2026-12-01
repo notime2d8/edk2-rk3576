@@ -125,6 +125,8 @@
   gRK3576TokenSpaceGuid.PcdAcpiSaradcDefault
   gRK3576TokenSpaceGuid.PcdAcpiLedsSupported
   gRK3576TokenSpaceGuid.PcdAcpiLedsDefault
+  gRK3576TokenSpaceGuid.PcdChargeScreenSupported
+  gRK3576TokenSpaceGuid.PcdChargeScreenDefault
   gRK3576TokenSpaceGuid.PcdSdUhsSupported
   gRK3576TokenSpaceGuid.PcdSdUhsDefault
   gRK3576TokenSpaceGuid.PcdRk806I2cBase
@@ -178,6 +180,7 @@
   gRK3576TokenSpaceGuid.PcdHwWatchdog
   gRK3576TokenSpaceGuid.PcdAcpiPwrKey
   gRK3576TokenSpaceGuid.PcdAcpiLeds
+  gRK3576TokenSpaceGuid.PcdChargeScreen
   gRK3576TokenSpaceGuid.PcdSdUhs
   gRK3576TokenSpaceGuid.PcdAcpiSaradc
   gRK3576TokenSpaceGuid.PcdFdtSupportOverrides

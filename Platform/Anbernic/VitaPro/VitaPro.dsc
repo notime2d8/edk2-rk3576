@@ -95,6 +95,11 @@
   gRK3576TokenSpaceGuid.PcdRk806RestartOnReset|TRUE
   gRK3576TokenSpaceGuid.PcdAcpiPwrKeySupported|TRUE
   gRK3576TokenSpaceGuid.PcdAcpiPwrKeyDefault|1
+  # Off-mode charge screen (ChargeScreenDxe), on by default: a start caused
+  # by plugging in a charger shows the battery and charges, and Windows
+  # starts only when the power button is held.
+  gRK3576TokenSpaceGuid.PcdChargeScreenSupported|TRUE
+  gRK3576TokenSpaceGuid.PcdChargeScreenDefault|1
 !if $(VITA_CPU_TEST) == CPU1608
   # 0x1A test: the mainline 1608 MHz OPP (A53 750 mV, A72 737.5 mV minimum),
   # at the inherited rails, which read 850 mV on a 1608 MHz boot.
@@ -174,6 +179,7 @@
   $(PLATFORM_DIRECTORY)/AcpiTables/AcpiTables.inf
   Silicon/Rockchip/RK3576/Drivers/RK3576AcpiPlatformDxe/RK3576AcpiPlatformDxe.inf
   $(PLATFORM_DIRECTORY)/Drivers/BatteryRuntimeDxe/BatteryRuntimeDxe.inf
+  $(PLATFORM_DIRECTORY)/Drivers/ChargeScreenDxe/ChargeScreenDxe.inf
   Silicon/Rockchip/RK3576/Drivers/Rk806I2cPowerOffDxe/Rk806I2cPowerOffDxe.inf
   $(PLATFORM_DIRECTORY)/Applications/BluetoothProbe/BluetoothProbe.inf
   $(PLATFORM_DIRECTORY)/Applications/CpuProbe/CpuProbe.inf

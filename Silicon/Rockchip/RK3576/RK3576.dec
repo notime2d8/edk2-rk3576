@@ -225,6 +225,16 @@
   gRK3576TokenSpaceGuid.PcdAcpiLedsSupported|FALSE|BOOLEAN|0x00010A02
   gRK3576TokenSpaceGuid.PcdAcpiLedsDefault|0|UINT8|0x00010A03
   #
+  # Off-mode charge screen (setup option PcdChargeScreen, default
+  # PcdChargeScreenDefault; shown only where PcdChargeScreenSupported is
+  # TRUE, a board whose library or drivers install
+  # gRockchipChargeScreenProtocolGuid: the Anbernic RG Vita Pro).  On, a
+  # start caused by a charger being plugged in shows the battery and
+  # charges, and the OS starts only when the power button is held.
+  #
+  gRK3576TokenSpaceGuid.PcdChargeScreenSupported|FALSE|BOOLEAN|0x00010A30
+  gRK3576TokenSpaceGuid.PcdChargeScreenDefault|0|UINT8|0x00010A31
+  #
   # SD card UHS-I (SDR50/SDR104) for an ACPI OS (setup option PcdSdUhs,
   # default PcdSdUhsDefault, off; shown only where PcdSdUhsSupported is
   # TRUE).  It needs a board whose vqmmc is an RK806 PLDO the OS driver can
@@ -367,6 +377,7 @@
   gRK3576TokenSpaceGuid.PcdHwWatchdog|0|UINT8|0x00000A00
   gRK3576TokenSpaceGuid.PcdAcpiPwrKey|0|UINT8|0x00000A01
   gRK3576TokenSpaceGuid.PcdAcpiLeds|0|UINT8|0x00000A02
+  gRK3576TokenSpaceGuid.PcdChargeScreen|0|UINT8|0x00000A30
   gRK3576TokenSpaceGuid.PcdSdUhs|0|UINT8|0x00000A20
   gRK3576TokenSpaceGuid.PcdAcpiSaradc|0|UINT8|0x00000A10
   gRK3576TokenSpaceGuid.PcdDisplayBrightness|60|UINT8|0x00000400

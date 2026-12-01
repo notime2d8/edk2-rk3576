@@ -38,6 +38,7 @@
 #include <Protocol/PciIo.h>
 #include <Protocol/PciRootBridgeIo.h>
 #include <Protocol/PlatformBootManager.h>
+#include <Protocol/RockchipChargeScreen.h>
 #include <Protocol/SimpleTextIn.h>
 #include <Guid/BootDiscoveryPolicy.h>
 #include <Guid/EventGroup.h>
@@ -1121,6 +1122,22 @@ PlatformSyncArmbianOnceOption (
 //
 
 /**
+  Run the board's charge screen, if it has one.
+**/
+STATIC
+VOID
+PlatformRunChargeScreen (
+  VOID
+  )
+{
+  ROCKCHIP_CHARGE_SCREEN_PROTOCOL  *ChargeScreen;
+
+  if (!EFI_ERROR (gBS->LocateProtocol (&gRockchipChargeScreenProtocolGuid, NULL, (VOID **)&ChargeScreen))) {
+    ChargeScreen->Run (ChargeScreen);
+  }
+}
+
+/**
   Do the platform init, can be customized by OEM/IBV
   Possible things that can be done in PlatformBootManagerBeforeConsole:
   > Update console variable: 1. include hot-plug devices;
@@ -1147,6 +1164,14 @@ PlatformBootManagerBeforeConsole (
   // Dispatch deferred images after EndOfDxe event.
   //
   EfiBootManagerDispatchDeferredImages ();
+
+  //
+  // A board's off-mode charge screen (RockchipChargeScreen.h): when a
+  // charger started the board, it charges here and comes back only when
+  // the OS is to start.  Before USB and the consoles are connected, so a
+  // charge-only start does not spend power on them.
+  //
+  PlatformRunChargeScreen ();
 
   //
   // Add the hardcoded short-form USB keyboard device path to ConIn.

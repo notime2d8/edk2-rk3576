@@ -378,6 +378,33 @@ SetupConfigTableVariables (
   }
 
   //
+  // ChargeScreen: the off-mode charge screen after a charger started the
+  // board.  Shown only on a board that has one (ChargeScreenSupported).
+  //
+  Var8   = FixedPcdGetBool (PcdChargeScreenSupported) ? 1 : 0;
+  Status = gRT->SetVariable (
+                  L"ChargeScreenSupported",
+                  &gRK3576DxeFormSetGuid,
+                  EFI_VARIABLE_BOOTSERVICE_ACCESS,
+                  sizeof (Var8),
+                  &Var8
+                  );
+  ASSERT_EFI_ERROR (Status);
+
+  Size   = sizeof (UINT8);
+  Status = gRT->GetVariable (
+                  L"ChargeScreen",
+                  &gRK3576DxeFormSetGuid,
+                  NULL,
+                  &Size,
+                  &Var8
+                  );
+  if (EFI_ERROR (Status)) {
+    Status = PcdSet8S (PcdChargeScreen, FixedPcdGet8 (PcdChargeScreenDefault));
+    ASSERT_EFI_ERROR (Status);
+  }
+
+  //
   // SdUhs: UHS-I for the SD card in ACPI mode.  Shown only on a board whose
   // SD pad supply the OS driver can set (SdUhsSupported).
   //

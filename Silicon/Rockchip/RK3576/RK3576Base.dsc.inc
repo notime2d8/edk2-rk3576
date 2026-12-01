@@ -537,6 +537,12 @@
   gRK3576TokenSpaceGuid.PcdAcpiPwrKeyDefault|0
   gRK3576TokenSpaceGuid.PcdAcpiLedsDefault|0
   #
+  # Off-mode charge screen (setup option, backs PcdChargeScreen below):
+  # shown and on only where a board sets PcdChargeScreenSupported and
+  # PcdChargeScreenDefault.  See RK3576.dec.
+  #
+  gRK3576TokenSpaceGuid.PcdChargeScreenDefault|0
+  #
   # SD card UHS-I test mode (setup option, backs PcdSdUhs below): off.
   #
   gRK3576TokenSpaceGuid.PcdSdUhsDefault|0
@@ -667,6 +673,7 @@
   gRK3576TokenSpaceGuid.PcdHwWatchdog|L"HwWatchdog"|gRK3576DxeFormSetGuid|0x0|gRK3576TokenSpaceGuid.PcdHwWatchdogDefault
   gRK3576TokenSpaceGuid.PcdAcpiPwrKey|L"AcpiPwrKey"|gRK3576DxeFormSetGuid|0x0|gRK3576TokenSpaceGuid.PcdAcpiPwrKeyDefault
   gRK3576TokenSpaceGuid.PcdAcpiLeds|L"AcpiLeds"|gRK3576DxeFormSetGuid|0x0|gRK3576TokenSpaceGuid.PcdAcpiLedsDefault
+  gRK3576TokenSpaceGuid.PcdChargeScreen|L"ChargeScreen"|gRK3576DxeFormSetGuid|0x0|gRK3576TokenSpaceGuid.PcdChargeScreenDefault
   gRK3576TokenSpaceGuid.PcdSdUhs|L"SdUhs"|gRK3576DxeFormSetGuid|0x0|gRK3576TokenSpaceGuid.PcdSdUhsDefault
   gRK3576TokenSpaceGuid.PcdAcpiSaradc|L"AcpiSaradc"|gRK3576DxeFormSetGuid|0x0|gRK3576TokenSpaceGuid.PcdAcpiSaradcDefault
   gRK3576TokenSpaceGuid.PcdFdtCompatMode|L"FdtCompatMode"|gRK3576DxeFormSetGuid|0x0|gRK3576TokenSpaceGuid.PcdFdtCompatModeDefault

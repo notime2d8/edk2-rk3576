@@ -24,6 +24,7 @@
 #include "../../Include/VitaUsbPower.h"
 #include "../../Include/VitaUsbPort.h"
 #include "../../Include/VitaUsbDp.h"
+#include "../../Include/VitaCharger.h"
 #include "UsbPd.h"
 #include "UsbPdDpSrc.h"
 
@@ -127,6 +128,7 @@ STATIC UINT64                   mPdLastPollMs;   // the fast-poll name was last 
 STATIC UINT32                   mPdAttachCaps;   // mPd.CapsSeen when this charger was attached
 STATIC PD_DP_PORT               mDp;             // DisplayPort Alt Mode as the 5 V source
 STATIC EFI_GUID                 mUsbDpGuid = VITA_USB_DP_PROTOCOL_GUID;
+STATIC EFI_GUID                 mChargerGuid = VITA_CHARGER_PROTOCOL_GUID;
 
 STATIC_ASSERT (sizeof (VITA_USB_PORT_STATUS) == 20, "USB port status layout");
 STATIC_ASSERT (sizeof (VITA_USB_PD_STATUS) == 56, "USB PD status layout");
@@ -1842,6 +1844,104 @@ SelectOs (
   }
 }
 
+//
+// The charge screen (ChargeScreenDxe), before any OS: the battery for its
+// display, and the charger and Power Delivery kept going the way Windows'
+// vitausbc keeps them going through the fast-poll name.
+//
+STATIC BOOLEAN  mChargerSourcePresent;
+
+STATIC
+EFI_STATUS
+EFIAPI
+ChargerReadBattery (
+  OUT VITA_BATTERY_TELEMETRY_V2  *Telemetry
+  )
+{
+  if (EfiAtRuntime () || (mI2c == NULL)) {
+    return EFI_NOT_READY;
+  }
+
+  if (Telemetry == NULL) {
+    return EFI_INVALID_PARAMETER;
+  }
+
+  return ReadTelemetry (Telemetry);
+}
+
+STATIC
+EFI_STATUS
+EFIAPI
+ChargerService (
+  OUT VITA_CHARGER_STATE  *State
+  )
+{
+  EFI_STATUS  Status;
+  UINT64      Now;
+  BOOLEAN     Present;
+  BOOLEAN     Sourcing;
+
+  if (EfiAtRuntime () || (mI2c == NULL)) {
+    return EFI_NOT_READY;
+  }
+
+  if (State == NULL) {
+    return EFI_INVALID_PARAMETER;
+  }
+
+  if (InterlockedCompareExchange32 (&mUsbPollBusy, 0, 1) != 0) {
+    return EFI_NOT_READY;
+  }
+
+  Status    = EFI_SUCCESS;
+  mPdPolled = TRUE;
+  Now       = NowMs ();
+  if ((mPd.State != PdOff) && (Now - mPdLastFullMs < PD_FULL_CHECK_MS)) {
+    if (PdAlertAsserted ()) {
+      PdService (&mPd, &mPdHw, Now);
+    }
+  } else {
+    mPdLastFullMs = Now;
+    Status        = ReadUsbVbus (&Present, &Sourcing);
+    if (!EFI_ERROR (Status)) {
+      mChargerSourcePresent = Present && !Sourcing;
+      MaintainSink (Present, Sourcing);
+    }
+  }
+
+  // Inside the hold, VBUS is away because the source is starting over.
+  State->ExternalPower = mChargerSourcePresent || (Now < mPdHoldSinkUntilMs);
+  State->PdMillivolts  = (mPd.State == PdReady) ? mPd.ContractMv : 0;
+  State->PdMilliamps   = (mPd.State == PdReady) ? mPd.ContractMa : 0;
+  InterlockedCompareExchange32 (&mUsbPollBusy, 1, 0);
+  return Status;
+}
+
+STATIC
+VOID
+EFIAPI
+ChargerStop (
+  VOID
+  )
+{
+  if (EfiAtRuntime () || (mI2c == NULL)) {
+    return;
+  }
+
+  // As when Windows' poller stops: a contract in force lets the next
+  // attachment restart the source once (PdStop).
+  PdStop (FALSE);
+  mPdPolled = FALSE;
+  mPdGaveUp = FALSE;
+}
+
+STATIC VITA_CHARGER_PROTOCOL  mCharger = {
+  VITA_CHARGER_REVISION,
+  ChargerReadBattery,
+  ChargerService,
+  ChargerStop
+};
+
 STATIC
 VOID
 EFIAPI
@@ -1910,6 +2010,11 @@ BatteryRuntimeInitialize (
   Status = gBS->InstallProtocolInterface (&ImageHandle, &mUsbDpGuid, EFI_NATIVE_INTERFACE, &mUsbDp);
   if (EFI_ERROR (Status)) {
     DEBUG ((DEBUG_WARN, "Vita Pro USB-C: cannot install the DisplayPort protocol: %r\n", Status));
+  }
+
+  Status = gBS->InstallProtocolInterface (&ImageHandle, &mChargerGuid, EFI_NATIVE_INTERFACE, &mCharger);
+  if (EFI_ERROR (Status)) {
+    DEBUG ((DEBUG_WARN, "Vita Pro battery: cannot install the charger protocol: %r\n", Status));
   }
 
   // The HUSB311 ALERT line, for Power Delivery. Without the runtime
