@@ -16,6 +16,9 @@ Scope (SPI1) {
         GPIO_PIN_PC3, GPIO_PIN_PC4, GPIO_PIN_PD3, GPIO_PIN_PD6,
         GPIO_PIN_PD7
       }
+      // Rumble motor: PWM2 channel 7 (GPIO2_D7). The firmware starts it at
+      // 50 us and 0 duty; vitapad sets the duty from XInput rumble.
+      Memory32Fixed (ReadWrite, 0x2ADE7000, 0x1000)
     })
   }
 }

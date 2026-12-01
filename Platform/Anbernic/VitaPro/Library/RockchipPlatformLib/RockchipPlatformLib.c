@@ -349,6 +349,33 @@ ResetSdCard (
   }
 }
 
+/*
+ * Rumble motor: PWM2 channel 7 on GPIO2_D7 (pwm2_ch7_m2, function 13), the
+ * vendor DTS's pwm-vibrator ("pwms = <&pwm2_8ch_7 0 50000 0>": 50 us,
+ * normal polarity). The channel is started here at 0 duty, so the motor is
+ * off, and the gamepad driver (vitapad, Xbox mode) only writes DUTY and
+ * commits it through the registers Gamepad.asl gives it. If the channel does
+ * not start, the pin stays a low GPIO output: the motor stays off and the
+ * driver finds the channel disabled and leaves it alone.
+ */
+STATIC
+VOID
+ConfigureRumble (
+  VOID
+  )
+{
+  EFI_STATUS  Status;
+
+  SetGpioOutput (2, GPIO_PIN_PD7, FALSE);
+  Status = Rk3576PwmStart (2, 7, 50000, 0, FALSE);
+  if (EFI_ERROR (Status)) {
+    DEBUG ((DEBUG_WARN, "Vita Pro: rumble PWM2 ch7 did not start: %r\n", Status));
+    return;
+  }
+
+  GpioPinSetFunction (2, GPIO_PIN_PD7, 13);
+}
+
 #ifdef VITA_HDMI_NLDO3_TEST
 STATIC
 VOID
@@ -572,6 +599,7 @@ PlatformEarlyInit (
 
   ConfigureTf2 ();
   ConfigureGamepad ();
+  ConfigureRumble ();
   I2cIomux (0);
   I2cIomux (2);
 
