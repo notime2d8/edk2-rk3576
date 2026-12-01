@@ -296,6 +296,140 @@ SetChargeInput (
 }
 
 // Once per charger attachment, and again after a failed write.
+//
+// Charging on, and the input limit the contract allows (December 1, 2026).
+// Under Windows the charger was found with charging disabled (register 0x01
+// bit 4 clear) and the input limit at the 500 mA of a voltage transition
+// although a 9 V, 2 A contract was in force; Android on the same handheld
+// had 0x1A and 2 A and charged at 16 W.  What clears them is not found, so
+// they are put back here, at most every two seconds while a charger
+// supplies the port, and counted (VitaProChargerRegs shows the counts).
+//
+#define SGM41542_CHARGE_ENABLE  BIT4   // register 0x01, CHG_CONFIG
+#define SGM41542_HIZ            BIT7   // register 0x00, EN_HIZ
+
+STATIC UINT64  mChargeKeepCounter;
+STATIC UINT32  mChargeEnableFixes;
+STATIC UINT32  mChargeInputFixes;
+
+// Charge limit (December 1, 2026, the user: "a charge limiter ... for like
+// 80, 85, 90, 95%").  VitaProChargeLimit, one byte under the USB port GUID:
+// 0 or 100 and above is no limit, 50 to 99 a percentage.  At the limit
+// charging is switched off (CHG_CONFIG clear: the charger keeps supplying
+// the system from the adapter and the battery rests); it comes back
+// CHARGE_LIMIT_RESUME points below.  Windows sets it with
+// SetFirmwareEnvironmentVariable (VitaControl); the value is kept here and
+// also handed to the variable store, so that where the store takes the
+// write the limit holds from power-on, off-mode charging included.  The
+// percentage is the last gauge reading (ReadTelemetry), at most
+// CHARGE_LIMIT_STALE_NS old; with none the limit is not applied.
+//
+#define VITA_CHARGE_LIMIT_NAME   L"VitaProChargeLimit"
+#define CHARGE_LIMIT_MIN         50U
+#define CHARGE_LIMIT_RESUME      3U
+#define CHARGE_LIMIT_STALE_NS    60000000000ULL
+
+STATIC UINT8    mChargeLimit;        // 0: none
+STATIC BOOLEAN  mChargeLimitLoaded;  // the stored value was looked for
+STATIC BOOLEAN  mChargeHold;         // charging is off because of the limit
+STATIC UINT32   mChargeLimitStops;   // times charging was switched off for it
+STATIC UINT32   mLastCharge;         // hundredths of a percent
+STATIC UINT64   mLastChargeCounter;  // 0: no reading yet
+
+STATIC
+UINT8
+ChargeLimitValue (
+  IN UINT8  Value
+  )
+{
+  return ((Value >= CHARGE_LIMIT_MIN) && (Value < 100)) ? Value : 0;
+}
+
+// Whether the limit says the battery must not be charged now.
+STATIC
+BOOLEAN
+ChargeLimitHolds (
+  VOID
+  )
+{
+  UINT8  Stored;
+  UINTN  Size;
+
+  if (!mChargeLimitLoaded && !EfiAtRuntime ()) {
+    mChargeLimitLoaded = TRUE;
+    Size               = sizeof (Stored);
+    if ((mGetVariable != NULL) &&
+        !EFI_ERROR (mGetVariable (VITA_CHARGE_LIMIT_NAME, &mUsbPortGuid, NULL, &Size, &Stored)) &&
+        (Size == sizeof (Stored)))
+    {
+      mChargeLimit = ChargeLimitValue (Stored);
+    }
+  }
+
+  if ((mChargeLimit == 0) || (mLastChargeCounter == 0) ||
+      (GetTimeInNanoSecond (GetPerformanceCounter () - mLastChargeCounter) > CHARGE_LIMIT_STALE_NS))
+  {
+    mChargeHold = FALSE;
+  } else if (mLastCharge >= (UINT32)mChargeLimit * 100U) {
+    mChargeHold = TRUE;
+  } else if (mLastCharge + CHARGE_LIMIT_RESUME * 100U <= (UINT32)mChargeLimit * 100U) {
+    mChargeHold = FALSE;
+  }
+
+  return mChargeHold;
+}
+
+STATIC
+VOID
+KeepCharging (
+  VOID
+  )
+{
+  UINT64  Now;
+  UINT8   Value;
+  UINT8   Want;
+  UINT32  Milliamps;
+
+  Now = GetPerformanceCounter ();
+  if ((mChargeKeepCounter != 0) && (GetTimeInNanoSecond (Now - mChargeKeepCounter) < 2000000000ULL)) {
+    return;
+  }
+
+  mChargeKeepCounter = Now;
+  if (ChargeLimitHolds ()) {
+    if (!EFI_ERROR (ReadRegister (SGM41542_ADDRESS, SGM41542_POWER, &Value, 1)) &&
+        ((Value & SGM41542_OTG_ENABLE) == 0) && ((Value & SGM41542_CHARGE_ENABLE) != 0))
+    {
+      if (WriteUsbPowerRegister (SGM41542_ADDRESS, SGM41542_POWER, Value & (UINT8) ~SGM41542_CHARGE_ENABLE, 1)) {
+        mChargeLimitStops++;
+      }
+    }
+  } else if (!EFI_ERROR (ReadRegister (SGM41542_ADDRESS, SGM41542_POWER, &Value, 1)) &&
+             ((Value & SGM41542_OTG_ENABLE) == 0) && ((Value & SGM41542_CHARGE_ENABLE) == 0))
+  {
+    // Also the path by which a limit lets go: that resume counts here too.
+    if (WriteUsbPowerRegister (SGM41542_ADDRESS, SGM41542_POWER, Value | SGM41542_CHARGE_ENABLE, 1)) {
+      mChargeEnableFixes++;
+    }
+  }
+
+  if (EFI_ERROR (ReadRegister (SGM41542_ADDRESS, SGM41542_INPUT, &Value, 1))) {
+    return;
+  }
+
+  Want = Value & (UINT8) ~SGM41542_HIZ;
+  if ((mPd.State == PdReady) && (mPd.ContractMv != 0) && (mPd.Pending == 0)) {
+    Milliamps = MIN (MAX (mPd.ContractMa, 500U), 3000U);
+    Want      = (Want & (UINT8) ~SGM41542_IINDPM_MASK) | (UINT8)((Milliamps - 100) / 100);
+  }
+
+  if (Want != Value) {
+    if (WriteUsbPowerRegister (SGM41542_ADDRESS, SGM41542_INPUT, Want, 1)) {
+      mChargeInputFixes++;
+    }
+  }
+}
+
 STATIC
 VOID
 MaintainCharger (
@@ -307,6 +441,10 @@ MaintainCharger (
     mChargeLimitsSet = FALSE;
     mChargeInputSet  = FALSE;
     return;
+  }
+
+  if (mChargeLimitsSet) {
+    KeepCharging ();
   }
 
   if (!mChargeLimitsSet) {
@@ -1580,6 +1718,8 @@ ReadTelemetry (
 
   Telemetry->Version       = VITA_BATTERY_ABI_VERSION_2;
   Telemetry->Charge        = MIN (10000U, Gauge[2] * 100U + Gauge[3] * 100U / 256U);
+  mLastCharge              = Telemetry->Charge;
+  mLastChargeCounter       = GetPerformanceCounter ();
   Telemetry->Millivolts    = Millivolts;
   Telemetry->Flags         = 0;
   Telemetry->Milliamps     = Current * CW2217_CURRENT_MUL / CW2217_CURRENT_DIV;
@@ -1655,6 +1795,108 @@ GetVariable (
     return EFI_SUCCESS;
   }
 
+  //
+  // Test aid (December 1, 2026): the charger's registers 0x00 to 0x0F as they
+  // are now, for a Windows session in which the battery does not charge.
+  // "CHG1", the 16 registers, register 0x09 (faults, cleared by reading) a
+  // second time, the port controller's ROLE_CTRL, POWER_CTRL, CC_STATUS and
+  // POWER_STATUS, then a bit per failed read.
+  //
+  // The charge limit as it is applied now: limit, holding (1: charging is
+  // off because of it), the percentage it was judged on (0xFF: no reading),
+  // 0, then the count of times charging was switched off for it.
+  if ((Name != NULL) && (Guid != NULL) && CompareGuid (Guid, &mUsbPortGuid) &&
+      (StrCmp (Name, VITA_CHARGE_LIMIT_NAME) == 0) && EfiAtRuntime ())
+  {
+    UINT8  State[8];
+
+    if (!mWindows) {
+      return EFI_NOT_FOUND;
+    }
+
+    if (Size == NULL) {
+      return EFI_INVALID_PARAMETER;
+    }
+
+    if ((*Size < sizeof (State)) || (Data == NULL)) {
+      *Size = sizeof (State);
+      return EFI_BUFFER_TOO_SMALL;
+    }
+
+    State[0] = mChargeLimit;
+    State[1] = mChargeHold ? 1 : 0;
+    State[2] = (mLastChargeCounter != 0) ? (UINT8)(mLastCharge / 100U) : 0xFF;
+    State[3] = 0;
+    CopyMem (&State[4], &mChargeLimitStops, sizeof (UINT32));
+    CopyMem (Data, State, sizeof (State));
+    *Size = sizeof (State);
+    if (Attributes != NULL) {
+      *Attributes = EFI_VARIABLE_NON_VOLATILE | EFI_VARIABLE_BOOTSERVICE_ACCESS | EFI_VARIABLE_RUNTIME_ACCESS;
+    }
+
+    return EFI_SUCCESS;
+  }
+
+  if ((Name != NULL) && (Guid != NULL) && CompareGuid (Guid, &mUsbPortGuid) &&
+      (StrCmp (Name, L"VitaProChargerRegs") == 0))
+  {
+    UINT8   Dump[36];
+    UINT32  Errors;
+    UINTN   Index;
+
+    if (!mWindows || !EfiAtRuntime () || (mI2c == NULL)) {
+      return EFI_NOT_FOUND;
+    }
+
+    if (Size == NULL) {
+      return EFI_INVALID_PARAMETER;
+    }
+
+    if ((*Size < sizeof (Dump)) || (Data == NULL)) {
+      *Size = sizeof (Dump);
+      return EFI_BUFFER_TOO_SMALL;
+    }
+
+    ZeroMem (Dump, sizeof (Dump));
+    Dump[0] = 'C';
+    Dump[1] = 'H';
+    Dump[2] = 'G';
+    Dump[3] = '1';
+    Errors  = 0;
+    for (Index = 0; Index < 16; Index++) {
+      if (EFI_ERROR (ReadRegister (SGM41542_ADDRESS, (UINT8)Index, &Dump[4 + Index], 1))) {
+        Errors |= 1U << Index;
+      }
+    }
+
+    if (EFI_ERROR (ReadRegister (SGM41542_ADDRESS, SGM41542_FAULT, &Dump[20], 1))) {
+      Errors |= BIT16;
+    }
+
+    if (EFI_ERROR (ReadRegister (HUSB311_ADDRESS, HUSB311_ROLE_CTRL, &Dump[21], 1))) {
+      Errors |= BIT17;
+    }
+
+    if (EFI_ERROR (ReadRegister (HUSB311_ADDRESS, 0x1C, &Dump[22], 1))) {
+      Errors |= BIT18;
+    }
+
+    if (EFI_ERROR (ReadRegister (HUSB311_ADDRESS, HUSB311_CC_STATUS, &Dump[23], 1))) {
+      Errors |= BIT19;
+    }
+
+    CopyMem (&Dump[24], &Errors, sizeof (Errors));
+    CopyMem (&Dump[28], &mChargeEnableFixes, sizeof (UINT32));
+    CopyMem (&Dump[32], &mChargeInputFixes, sizeof (UINT32));
+    CopyMem (Data, Dump, sizeof (Dump));
+    *Size = sizeof (Dump);
+    if (Attributes != NULL) {
+      *Attributes = EFI_VARIABLE_BOOTSERVICE_ACCESS | EFI_VARIABLE_RUNTIME_ACCESS;
+    }
+
+    return EFI_SUCCESS;
+  }
+
   if (IsUsbPortVariable (Name, Guid)) {
     return GetUsbPortStatus (
              StrCmp (Name, VITA_USB_PORT_STOP_NAME) == 0,
@@ -1720,6 +1962,36 @@ SetVariable (
   IN VOID      *Data
   )
 {
+  // The charge limit: taken here, and offered to the variable store so it
+  // can outlast a power-off.  The store's answer does not matter to the
+  // caller: the limit is in force either way.
+  if ((Name != NULL) && (Guid != NULL) && CompareGuid (Guid, &mUsbPortGuid) &&
+      (StrCmp (Name, VITA_CHARGE_LIMIT_NAME) == 0))
+  {
+    UINT8  Stored;
+
+    if ((Size != 0) && (Data == NULL)) {
+      return EFI_INVALID_PARAMETER;
+    }
+
+    Stored             = (Size >= 1) ? ChargeLimitValue (*(UINT8 *)Data) : 0;
+    mChargeLimit       = Stored;
+    mChargeLimitLoaded = TRUE;
+    mChargeKeepCounter = 0;   // judged at the next poll, not two seconds on
+    if (Stored == 0) {
+      mChargeHold = FALSE;
+      mSetVariable (Name, Guid, 0, 0, NULL);
+    } else {
+      mSetVariable (
+        Name, Guid,
+        EFI_VARIABLE_NON_VOLATILE | EFI_VARIABLE_BOOTSERVICE_ACCESS | EFI_VARIABLE_RUNTIME_ACCESS,
+        sizeof (Stored), &Stored
+        );
+    }
+
+    return EFI_SUCCESS;
+  }
+
   if (IsTelemetryVariable (Name, Guid) || IsUsbPortVariable (Name, Guid)) {
     return EFI_WRITE_PROTECTED;
   }
