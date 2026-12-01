@@ -27,6 +27,11 @@ DefinitionBlock ("Dsdt.aml", "DSDT", 2, "RKCP  ", "RKVITA  ", 1)
 
     // The Wi-Fi endpoint is on PCIe0. ACPI checks for a trained root bridge.
     include ("Pcie.asl")
+
+    // Bluetooth: the RTL8852BE-VS module's RTL8852BS core on UART6 (H5),
+    // with BT_REG_ON and BT_WAKE on GPIO2. Bluetooth.asl says why there is
+    // no separate UART device.
+    include ("Bluetooth.asl")
     include ("Thermal.asl")
 
 #include "VolumeButtons.asl"

@@ -582,6 +582,54 @@ STATIC ROCKCHIP_DSI_PANEL_PROTOCOL  mPanel = {
   .Rotation           = 270,
 };
 
+/*
+ * Bluetooth UART (UART6 M1) and the RTL8852BS control lines, for the
+ * Windows rtkh5bt driver (AcpiTables/Bluetooth.asl). From the vendor device
+ * tree: uart6m1 TX GPIO2 PD2, RX PD3, RTS PD4, CTS PD5 (function 9);
+ * BT_REG_ON GPIO2 PB6, BT_WAKE GPIO2 PB5, HOST_WAKE GPIO2 PC1.
+ *
+ * sclk_uart6 from xin24m, divider 0: 24 MHz gives 115200 with divisor 13
+ * (0.16 % off, the controller's boot speed) and 1500000 with divisor 1
+ * (the speed rtl8852bs_config asks for). The same CRU writes as the
+ * TaishanPi 3M's Tspi3mBluetooth.c and the Vita Pro's BluetoothProbe.
+ *
+ *   CLKSEL_CON65  [10:8] sclk_uart6 source = 3 (xin24m), [7:0] div 0
+ *   GATE_CON13    bit 15  pclk_uart6       GATE_CON15    bit 2  sclk_uart6
+ *   SOFTRST_CON13 bit 15  SRST_P_UART6     SOFTRST_CON15 bit 2  SRST_S_UART6
+ *
+ * The radio is left off (both lines low); the driver power-cycles it.
+ */
+STATIC
+VOID
+BluetoothIoInit (
+  VOID
+  )
+{
+  MmioWrite32 (CRU_CLKSEL_CON (65), (0x7FFU << 16) | (3U << 8));
+  MmioWrite32 (CRU_CLKGATE_CON (13), BIT15 << 16);
+  MmioWrite32 (CRU_CLKGATE_CON (15), BIT2 << 16);
+  MmioWrite32 (CRU_SOFTRST_CON (13), BIT15 << 16);
+  MmioWrite32 (CRU_SOFTRST_CON (15), BIT2 << 16);
+
+  GpioPinSetFunction (2, GPIO_PIN_PD2, 9);
+  GpioPinSetFunction (2, GPIO_PIN_PD3, 9);
+  GpioPinSetFunction (2, GPIO_PIN_PD4, 9);
+  GpioPinSetFunction (2, GPIO_PIN_PD5, 9);
+  GpioPinSetPull (2, GPIO_PIN_PD2, GPIO_PIN_PULL_UP);
+  GpioPinSetPull (2, GPIO_PIN_PD3, GPIO_PIN_PULL_UP);
+  GpioPinSetPull (2, GPIO_PIN_PD4, GPIO_PIN_PULL_NONE);
+  GpioPinSetPull (2, GPIO_PIN_PD5, GPIO_PIN_PULL_NONE);
+
+  SetGpioOutput (2, GPIO_PIN_PB6, FALSE);   // BT_REG_ON
+  SetGpioOutput (2, GPIO_PIN_PB5, FALSE);   // BT_WAKE
+  GpioPinSetPull (2, GPIO_PIN_PB6, GPIO_PIN_PULL_NONE);
+  GpioPinSetPull (2, GPIO_PIN_PB5, GPIO_PIN_PULL_NONE);
+
+  GpioPinSetFunction (2, GPIO_PIN_PC1, 0);  // HOST_WAKE, unused by the driver
+  GpioPinSetDirection (2, GPIO_PIN_PC1, GPIO_PIN_INPUT);
+  GpioPinSetPull (2, GPIO_PIN_PC1, GPIO_PIN_PULL_UP);
+}
+
 VOID
 EFIAPI
 PlatformEarlyInit (
@@ -600,6 +648,7 @@ PlatformEarlyInit (
   ConfigureTf2 ();
   ConfigureGamepad ();
   ConfigureRumble ();
+  BluetoothIoInit ();
   I2cIomux (0);
   I2cIomux (2);
 
