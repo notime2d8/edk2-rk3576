@@ -31,6 +31,7 @@
 #define HUSB311_TCPC_CTRL     0x19
 #define HUSB311_PLUG_REVERSE  BIT0
 #define HUSB311_POWER_CTRL    0x1C
+#define HUSB311_BLEED_DISCHARGE BIT3  // TCPCI POWER_CONTROL: bleed VBUS down
 #define HUSB311_ROLE_RP       0x05  // Default USB current, Rp on both pins
 #define SGM41542_TIMER        0x05
 #define SGM41542_WATCHDOG     (BIT5 | BIT4) // 160 s

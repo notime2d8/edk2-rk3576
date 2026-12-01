@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
 
 #include <PiDxe.h>
+#include <Guid/EventGroup.h>
 #include <Library/BaseLib.h>
 #include <Library/BaseMemoryLib.h>
 #include <Library/DebugLib.h>
@@ -79,6 +80,15 @@
 #define PD_RESTART_WAIT_MS         2500
 #define PD_RESTART_MIN_CHARGE      10      // percent
 #define DP_SINK_STEP_MS            1500
+// The fast-poll name was read this recently: the driver that keeps Power
+// Delivery going is alive (it reads that name at least every 2 s).
+#define PD_POLLER_ALIVE_MS         5000
+// After the boost converter is turned off for a power-off or sleep: how
+// long to wait for the HUSB311 to stop seeing VBUS, and then for the rest
+// of the way down (its comparator lets go at about 4 V).
+#define USB_VBUS_DRAIN_MS          500
+#define USB_VBUS_DRAIN_STEP_MS     10
+#define USB_VBUS_DRAIN_TAIL_MS     150
 #define DP_SINK_TOTAL_MS           6000
 
 typedef struct {
@@ -91,6 +101,7 @@ STATIC EFI_I2C_MASTER_PROTOCOL  *mI2c;
 STATIC VOID                     *mI2cRegistration;
 STATIC EFI_GET_VARIABLE         mGetVariable;
 STATIC EFI_SET_VARIABLE         mSetVariable;
+STATIC EFI_RESET_SYSTEM         mResetSystem;
 STATIC BOOLEAN                  mWindows;
 STATIC EFI_GUID                 mUsbPortGuid = VITA_USB_PORT_VARIABLE_GUID;
 STATIC VITA_USB_PORT_STATUS      mUsbStatus  = { VITA_USB_PORT_VERSION, VITA_USB_PORT_UNAVAILABLE, 0, 0, 0 };
@@ -98,6 +109,7 @@ STATIC UINT8                    mUsbBootRole;    // the CC pin the SuperSpeed la
 STATIC UINT8                    mUsbActiveRole;  // the CC pin the attached device is on
 STATIC UINT64                   mUsbAttachCounter;
 STATIC BOOLEAN                  mUsbRequireUnplug;
+STATIC BOOLEAN                  mUsbLookReversed;
 STATIC UINT64                   mUsbLastSampleCounter;
 STATIC UINT64                   mUsbWatchdogCounter;
 STATIC volatile UINT32          mUsbPollBusy;
@@ -111,6 +123,8 @@ STATIC BOOLEAN                  mPdRestarted;    // Hard Reset was sent to this 
 STATIC UINT64                   mPdAttachMs;
 STATIC UINT64                   mPdHoldSinkUntilMs;
 STATIC UINT64                   mPdLastFullMs;
+STATIC UINT64                   mPdLastPollMs;   // the fast-poll name was last read
+STATIC UINT32                   mPdAttachCaps;   // mPd.CapsSeen when this charger was attached
 STATIC PD_DP_PORT               mDp;             // DisplayPort Alt Mode as the 5 V source
 STATIC EFI_GUID                 mUsbDpGuid = VITA_USB_DP_PROTOCOL_GUID;
 
@@ -505,7 +519,7 @@ EnterUsbDpAsSink (
 
   Now = NowMs ();
   if (mPd.State == PdOff) {
-    mPd.CapsSeen = 0;
+    mPdAttachCaps = mPd.CapsSeen;
     if (!PdAttach (&mPd, &mPdHw, *Flipped, Now)) {
       return FALSE;
     }
@@ -529,7 +543,7 @@ EnterUsbDpAsSink (
       Seen = mPd.CapsSeen;
       End  = Now + DP_SINK_STEP_MS;
     } else if (Now > End) {
-      if (Restarted || (Seen != 0) || !BatteryCanRideOut () || !PdHardReset (&mPd, &mPdHw, Now)) {
+      if (Restarted || (Seen != mPdAttachCaps) || !BatteryCanRideOut () || !PdHardReset (&mPd, &mPdHw, Now)) {
         return FALSE;
       }
 
@@ -669,6 +683,13 @@ PdStop (
     return;
   }
 
+  // Dropped with a contract in force and the source still attached (the OS
+  // stopped polling, or is going to sleep): the source keeps its voltage
+  // and sends nothing more, so the next attachment may restart it once.
+  if (!HoldSink && (mPd.ContractMv != 0)) {
+    mPdRestarted = FALSE;
+  }
+
   PdDetach (&mPd, &mPdHw);
   if (mDp.SinkRole) {
     // A DisplayPort partner entered from the sink side goes with the contract.
@@ -718,7 +739,7 @@ MaintainSink (
   Now = NowMs ();
   if (mPd.State != PdOff) {
     PdService (&mPd, &mPdHw, Now);
-    if ((mPd.State == PdWaitCaps) && (mPd.CapsSeen == 0)) {
+    if ((mPd.State == PdWaitCaps) && (mPd.CapsSeen == mPdAttachCaps)) {
       if (!mPdRestarted && (Now - mPdAttachMs > PD_SILENT_SOURCE_MS) && BatteryCanRideOut ()) {
         // A source that stopped offering before anything here listened
         // (it was plugged in during boot): ask it to start over, once.
@@ -753,7 +774,9 @@ MaintainSink (
     return;
   }
 
-  mPd.CapsSeen = 0;
+  // The counters run on from one attachment to the next: the OS reads them
+  // as totals since the start.
+  mPdAttachCaps = mPd.CapsSeen;
   if (PdAttach (&mPd, &mPdHw, Cc2 != 0, Now)) {
     mPdAttachMs = Now;
   }
@@ -856,12 +879,80 @@ STATIC ROCKCHIP_USB_C_PARK_PROTOCOL  mUsbPark = {
   HandoffParkedUsbPort
 };
 
+//
+// Port stop trace: why the port last gave up on a device. One entry per stop
+// from the qualify, verify and source states, read from the OS as
+// VitaProUsbCPortTrace (same GUID as the port status): a UINT32 count, then
+// the newest 32 entries in a ring indexed by count % 32.
+//
+#pragma pack (1)
+typedef struct {
+  UINT16    Ms;          // NowMs () low word
+  UINT8     State;       // VITA_USB_PORT_* before the stop
+  UINT8     Reason;      // VITA_USB_PORT_* the stop gave
+  UINT8     CcStatus;    // HUSB311 0x1D
+  UINT8     RoleControl; // HUSB311 0x1A
+  UINT8     TcpcControl; // HUSB311 0x19
+  UINT8     PowerStatus; // HUSB311 0x1E
+  UINT8     Alert;       // HUSB311 0x10 low byte
+  UINT8     ActiveRole;
+  UINT8     BootRole;
+  UINT8     Charger;     // SGM41542 power-on configuration register
+} USB_STOP_TRACE;
+
+typedef struct {
+  UINT32            Count;
+  USB_STOP_TRACE    Entry[32];
+} USB_STOP_TRACE_LOG;
+#pragma pack ()
+
+STATIC USB_STOP_TRACE_LOG  mUsbTrace;
+
+STATIC
+VOID
+TraceUsbStop (
+  IN UINT32  Reason
+  )
+{
+  USB_STOP_TRACE  *Entry;
+
+  if (mUsbStatus.State < VITA_USB_PORT_WAIT_RD) {
+    return;
+  }
+
+  if (mUsbStatus.State == VITA_USB_PORT_WAIT_RD) {
+    // Only a wait that ended with something on a pin: an empty port ends
+    // one every two seconds.
+    UINT8  Cc;
+
+    if (EFI_ERROR (ReadRegister (HUSB311_ADDRESS, HUSB311_CC_STATUS, &Cc, 1)) || ((Cc & 0x0F) == 0)) {
+      return;
+    }
+  }
+
+  Entry = &mUsbTrace.Entry[mUsbTrace.Count % ARRAY_SIZE (mUsbTrace.Entry)];
+  SetMem (Entry, sizeof (*Entry), 0xEE);
+  Entry->Ms         = (UINT16)NowMs ();
+  Entry->State      = (UINT8)mUsbStatus.State;
+  Entry->Reason     = (UINT8)Reason;
+  Entry->ActiveRole = mUsbActiveRole;
+  Entry->BootRole   = mUsbBootRole;
+  ReadRegister (HUSB311_ADDRESS, HUSB311_CC_STATUS, &Entry->CcStatus, 1);
+  ReadRegister (HUSB311_ADDRESS, HUSB311_ROLE_CTRL, &Entry->RoleControl, 1);
+  ReadRegister (HUSB311_ADDRESS, HUSB311_TCPC_CTRL, &Entry->TcpcControl, 1);
+  ReadRegister (HUSB311_ADDRESS, HUSB311_POWER_STATUS, &Entry->PowerStatus, 1);
+  ReadRegister (HUSB311_ADDRESS, HUSB311_ALERT, &Entry->Alert, 1);
+  ReadRegister (HUSB311_ADDRESS, HUSB311_POWER_CTRL, &Entry->Charger, 1);
+  mUsbTrace.Count++;
+}
+
 STATIC
 BOOLEAN
 StopUsbPower (
   IN UINT32  Reason
   )
 {
+  TraceUsbStop (Reason);
   mUsbAttachCounter = GetPerformanceCounter ();
   mUsbStatus.State  = VITA_USB_PORT_SINK;
   mUsbStatus.Reason = Reason;
@@ -877,6 +968,83 @@ StopUsbPower (
   // Failed I2C writes cannot extend the hardware boost timeout.
   mUsbStatus.Reason = VITA_USB_PORT_IO_ERROR;
   return FALSE;
+}
+
+// The boost converter is on, or asked for.
+STATIC
+BOOLEAN
+UsbBoostOn (
+  VOID
+  )
+{
+  UINT8  Value;
+
+  return (!EFI_ERROR (ReadRegister (SGM41542_ADDRESS, SGM41542_POWER, &Value, 1)) &&
+          ((Value & SGM41542_OTG_ENABLE) != 0)) ||
+         (!EFI_ERROR (ReadRegister (SGM41542_ADDRESS, SGM41542_STATUS, &Value, 1)) &&
+          ((Value & SGM41542_BUS_STATE) == SGM41542_BUS_OTG));
+}
+
+// The boost converter was just turned off: wait until VBUS has run down,
+// with the port controller's bleed resistor helping.
+STATIC
+VOID
+WaitUsbVbusGone (
+  VOID
+  )
+{
+  UINTN    Elapsed;
+  BOOLEAN  Present;
+  BOOLEAN  Sourcing;
+
+  UpdateUsbPowerRegister (HUSB311_ADDRESS, HUSB311_POWER_CTRL, 0, HUSB311_BLEED_DISCHARGE);
+  for (Elapsed = 0; Elapsed < USB_VBUS_DRAIN_MS; Elapsed += USB_VBUS_DRAIN_STEP_MS) {
+    if (!EFI_ERROR (ReadUsbVbus (&Present, &Sourcing)) && !Present) {
+      break;
+    }
+
+    MicroSecondDelay (USB_VBUS_DRAIN_STEP_MS * 1000);
+  }
+
+  MicroSecondDelay (USB_VBUS_DRAIN_TAIL_MS * 1000);
+  UpdateUsbPowerRegister (HUSB311_ADDRESS, HUSB311_POWER_CTRL, HUSB311_BLEED_DISCHARGE, 0);
+}
+
+// The OS is leaving S0, or the board is about to be powered off: Power
+// Delivery off, the boost converter off, Rd on both CC pins, and no VBUS
+// left on the connector from this end. A board that is powered off with
+// its own 5 V still on the port starts again as if a charger had been
+// plugged in (user's report, November 30, 2026). VBUS that the partner
+// supplies is left alone: nothing here can take it away.
+STATIC
+VOID
+PowerDownUsbPort (
+  VOID
+  )
+{
+  BOOLEAN  WasSourcing;
+  UINT8    Role;
+
+  WasSourcing = UsbBoostOn ();
+  PdStop (FALSE);
+  mPdPolled = FALSE;
+  if (mUsbBootRole != 0) {
+    // A power transition is not evidence that a faulted adapter was removed.
+    StopUsbPower (VITA_USB_PORT_STOPPED);
+  } else {
+    PdDpStop (&mDp, &mDpHw);
+    if (WasSourcing) {
+      UpdateUsbPowerRegister (SGM41542_ADDRESS, SGM41542_POWER, SGM41542_OTG_ENABLE | SGM41542_KICK, 0);
+    }
+
+    if (!EFI_ERROR (ReadRegister (HUSB311_ADDRESS, HUSB311_ROLE_CTRL, &Role, 1)) && (Role != HUSB311_ROLE_RD)) {
+      WriteUsbPowerRegister (HUSB311_ADDRESS, HUSB311_ROLE_CTRL, HUSB311_ROLE_RD, 1);
+    }
+  }
+
+  if (WasSourcing) {
+    WaitUsbVbusGone ();
+  }
 }
 
 STATIC
@@ -1011,8 +1179,14 @@ MaintainUsbPower (
         // A Power Delivery source is cycling VBUS: stay a sink for it.
       } else if ((GetTimeInNanoSecond (Now - mUsbAttachCounter) >= USB_ROLE_WINDOW_NS) &&
                  StopUsbPower (mUsbStatus.Reason) &&
+                 UpdateUsbPowerRegister (HUSB311_ADDRESS, HUSB311_TCPC_CTRL, HUSB311_PLUG_REVERSE,
+                                         mUsbLookReversed ? HUSB311_PLUG_REVERSE : 0) &&
                  WriteUsbPowerRegister (HUSB311_ADDRESS, HUSB311_ROLE_CTRL, HUSB311_ROLE_RP, 1))
       {
+        // Look with the TCPC set for each way up in turn. A plug on
+        // CC2 was seen in one boot and not in the next with the
+        // orientation left at CC1 (traces of November 30, 2026).
+        mUsbLookReversed = !mUsbLookReversed;
         mUsbStatus.State = VITA_USB_PORT_WAIT_RD;
       }
 
@@ -1025,8 +1199,18 @@ MaintainUsbPower (
         // Either way up. The SuperSpeed lanes are set for the pin chosen
         // at boot, so a plug the other way round runs at USB 2.0 speed,
         // which uses the same two data pins in both orientations.
+        //
+        // Tell the TCPC which way up the plug is before Rp goes to that pin
+        // alone, as the boot code does. Left at the boot orientation, a
+        // plug the other way round read back as CC_STATUS 0x10 (nothing on
+        // either pin, "presenting Rd") as soon as ROLE_CONTROL was 0x07,
+        // and never qualified: a device worked one way up only (trace of
+        // November 30, 2026).
+        //
         mUsbActiveRole = Role;
-        if (WriteUsbPowerRegister (HUSB311_ADDRESS, HUSB311_ROLE_CTRL, Role, 1) &&
+        if (UpdateUsbPowerRegister (HUSB311_ADDRESS, HUSB311_TCPC_CTRL, HUSB311_PLUG_REVERSE,
+                                    (Role == HUSB311_ROLE_CC2) ? HUSB311_PLUG_REVERSE : 0) &&
+            WriteUsbPowerRegister (HUSB311_ADDRESS, HUSB311_ROLE_CTRL, Role, 1) &&
             WriteUsbPowerRegister (HUSB311_ADDRESS, HUSB311_ALERT, HUSB311_CC_CHANGED, 2))
         {
           mUsbAttachCounter = Now;
@@ -1123,20 +1307,24 @@ GetUsbPortStatus (
   // All three names are synthetic. The stop request also uses GetVariable so
   // Windows never has to issue a nonvolatile firmware-variable write.
   if (Stop) {
-    PdStop (FALSE);
-    mPdPolled = FALSE;
-    if (mUsbBootRole != 0) {
-      // A power transition is not evidence that a faulted adapter was removed.
-      StopUsbPower (VITA_USB_PORT_STOPPED);
-    }
+    PowerDownUsbPort ();
   } else if (!Pd) {
-    // The slow poll: Power Delivery cannot be kept up at this rate.
-    PdStop (FALSE);
-    mPdPolled = FALSE;
-    MaintainUsbPower ();
+    if (mPdPolled && (NowMs () - mPdLastPollMs < PD_POLLER_ALIVE_MS)) {
+      // A second reader (the VitaUsbCPower service next to the vitausbc
+      // driver) while the driver polls the other name: it only gets the
+      // port's status. Treating it as the only poller ended every Power
+      // Delivery contract within a second or two, with the source left at
+      // 9 V and the charger held to 500 mA (November 30, 2026).
+    } else {
+      // The slow poll alone: Power Delivery cannot be kept up at this rate.
+      PdStop (FALSE);
+      mPdPolled = FALSE;
+      MaintainUsbPower ();
+    }
   } else {
-    mPdPolled = TRUE;
-    Now       = NowMs ();
+    mPdPolled     = TRUE;
+    Now           = NowMs ();
+    mPdLastPollMs = Now;
     if ((mPd.State != PdOff) && (Now - mPdLastFullMs < PD_FULL_CHECK_MS)) {
       // Polled every few milliseconds: only the ALERT line is looked at,
       // and I2C is used when it says there is something to read.
@@ -1175,7 +1363,9 @@ GetUsbPortStatus (
                         (((UINT32)mDp.Step & 0xFU) << 8);
     Status.CapsSeen   = mPd.CapsSeen;
     Status.Contracts  = mPd.Contracts;
-    Status.HardResets = mPd.HardResets;
+    // Both directions: the source's, and the one this end sends to a
+    // source that stopped offering.
+    Status.HardResets = mPd.HardResets + mPd.HardResetsSent;
     Status.TxFailures = mPd.TxFailures;
     Status.BusErrors  = mPd.BusErrors;
     if (mDp.Live) {
@@ -1438,6 +1628,31 @@ GetVariable (
   VITA_BATTERY_TELEMETRY_V2  Telemetry;
   UINTN                      Wanted;
 
+  if ((Name != NULL) && (Guid != NULL) && CompareGuid (Guid, &mUsbPortGuid) &&
+      (StrCmp (Name, L"VitaProUsbCPortTrace") == 0))
+  {
+    if (!mWindows || !EfiAtRuntime ()) {
+      return EFI_NOT_FOUND;
+    }
+
+    if (Size == NULL) {
+      return EFI_INVALID_PARAMETER;
+    }
+
+    if ((*Size < sizeof (mUsbTrace)) || (Data == NULL)) {
+      *Size = sizeof (mUsbTrace);
+      return EFI_BUFFER_TOO_SMALL;
+    }
+
+    CopyMem (Data, &mUsbTrace, sizeof (mUsbTrace));
+    *Size = sizeof (mUsbTrace);
+    if (Attributes != NULL) {
+      *Attributes = EFI_VARIABLE_BOOTSERVICE_ACCESS | EFI_VARIABLE_RUNTIME_ACCESS;
+    }
+
+    return EFI_SUCCESS;
+  }
+
   if (IsUsbPortVariable (Name, Guid)) {
     return GetUsbPortStatus (
              StrCmp (Name, VITA_USB_PORT_STOP_NAME) == 0,
@@ -1510,6 +1725,67 @@ SetVariable (
   return mSetVariable (Name, Guid, Attributes, Size, Data);
 }
 
+// A shutdown through ResetSystem (the firmware's own menu, the UEFI Shell,
+// an OS that powers off this way): take this end's 5 V off the port before
+// the PMIC cuts power. Under an OS other than Windows the charger and the
+// port controller belong to the OS and are left alone. Windows powers off
+// through PSCI without coming here; for it the same steps run when its
+// port driver asks for the stop (VitaProUsbCPortStop) on the way down.
+STATIC
+VOID
+EFIAPI
+UsbResetSystem (
+  IN EFI_RESET_TYPE  ResetType,
+  IN EFI_STATUS      ResetStatus,
+  IN UINTN           DataSize,
+  IN VOID            *ResetData OPTIONAL
+  )
+{
+  UINTN    Tries;
+  BOOLEAN  Locked;
+
+  if ((ResetType == EfiResetShutdown) && (mI2c != NULL) && (!EfiAtRuntime () || mWindows)) {
+    // A poll may be in progress on another processor: give it time to end.
+    Locked = FALSE;
+    for (Tries = 0; Tries < 100; Tries++) {
+      if (InterlockedCompareExchange32 (&mUsbPollBusy, 0, 1) == 0) {
+        Locked = TRUE;
+        break;
+      }
+
+      MicroSecondDelay (1000);
+    }
+
+    PowerDownUsbPort ();
+    if (Locked) {
+      InterlockedCompareExchange32 (&mUsbPollBusy, 1, 0);
+    }
+  }
+
+  mResetSystem (ResetType, ResetStatus, DataSize, ResetData);
+}
+
+// At the end of DXE, so that this wrapper is the outermost one: the RK806
+// driver's, which cuts power, wrapped ResetSystem when it was loaded.
+STATIC
+VOID
+EFIAPI
+HookResetSystem (
+  IN EFI_EVENT  Event,
+  IN VOID       *Context
+  )
+{
+  EFI_TPL  Tpl;
+
+  gBS->CloseEvent (Event);
+  Tpl              = gBS->RaiseTPL (TPL_HIGH_LEVEL);
+  mResetSystem     = gRT->ResetSystem;
+  gRT->ResetSystem = UsbResetSystem;
+  gRT->Hdr.CRC32   = 0;
+  gBS->CalculateCrc32 (gRT, gRT->Hdr.HeaderSize, &gRT->Hdr.CRC32);
+  gBS->RestoreTPL (Tpl);
+}
+
 STATIC
 VOID
 EFIAPI
@@ -1543,6 +1819,26 @@ SelectOs (
     } else {
       StopUsbPower (VITA_USB_PORT_IO_ERROR);
     }
+  } else if ((mUsbBootRole == 0) &&
+             !EFI_ERROR (ReadRegister (HUSB311_ADDRESS, HUSB311_ROLE_CTRL, &RoleControl, 1)) &&
+             (RoleControl == HUSB311_ROLE_RD) &&
+             !EFI_ERROR (ReadUsbVbus (&Present, &Sourcing)) && Present && !Sourcing &&
+             !EFI_ERROR (ReadRegister (HUSB311_ADDRESS, HUSB311_TCPC_CTRL, &Role, 1)))
+  {
+    //
+    // The partner supplies VBUS (a powered hub or a charger) and UEFI set
+    // the host up on it, for the orientation it left in TCPC_CONTROL. With
+    // no host role recorded here, the port stayed a sink for good: a device
+    // plugged in after the hub was taken away never got its 5 V (November
+    // 30, 2026). Start as a sink with that orientation, as a parked port
+    // does; the state machine offers Rp once the partner's VBUS is gone.
+    //
+    mUsbBootRole      = ((Role & HUSB311_PLUG_REVERSE) != 0) ? HUSB311_ROLE_CC2 : HUSB311_ROLE_CC1;
+    mUsbActiveRole    = mUsbBootRole;
+    mUsbStatus.BootCc = (mUsbBootRole == HUSB311_ROLE_CC1) ? 1 : 2;
+    mUsbAttachCounter = GetPerformanceCounter ();
+    mUsbStatus.State  = VITA_USB_PORT_SINK;
+    mUsbStatus.Reason = VITA_USB_PORT_EXTERNAL_VBUS;
   }
 }
 
@@ -1558,6 +1854,7 @@ ConvertPointers (
   EfiConvertPointer (EFI_OPTIONAL_PTR, (VOID **)&mGpio0);
   EfiConvertPointer (0, (VOID **)&mGetVariable);
   EfiConvertPointer (0, (VOID **)&mSetVariable);
+  EfiConvertPointer (EFI_OPTIONAL_PTR, (VOID **)&mResetSystem);
 }
 
 EFI_STATUS
@@ -1570,6 +1867,7 @@ BatteryRuntimeInitialize (
   EFI_STATUS                             Status;
   EFI_EVENT                              VirtualEvent;
   EFI_EVENT                              I2cEvent;
+  EFI_EVENT                              ResetEvent;
   EXIT_BOOT_SERVICES_OS_NOTIFY_PROTOCOL   *OsNotify;
 
   Status = gBS->LocateProtocol (&gExitBootServicesOsNotifyProtocolGuid, NULL, (VOID **)&OsNotify);
@@ -1624,6 +1922,14 @@ BatteryRuntimeInitialize (
     mGpio0 = GPIO0_BASE;
   } else {
     DEBUG ((DEBUG_WARN, "Vita Pro USB-C: GPIO0 not mapped for runtime, no Power Delivery\n"));
+  }
+
+  Status = gBS->CreateEventEx (
+                  EVT_NOTIFY_SIGNAL, TPL_CALLBACK, HookResetSystem, NULL,
+                  &gEfiEndOfDxeEventGroupGuid, &ResetEvent
+                  );
+  if (EFI_ERROR (Status)) {
+    DEBUG ((DEBUG_WARN, "Vita Pro USB-C: no shutdown hook, 5 V may stay on the port at power-off: %r\n", Status));
   }
 
   // The synthetic variable is evaluated on demand. It never occupies NVRAM.

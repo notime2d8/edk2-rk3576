@@ -41,6 +41,7 @@ STATIC UINTN                    mWatchdogPolls;
 STATIC UINT8                    mOtherCc;        // the pin without Rd, as last sampled with Rp on both
 STATIC BOOLEAN                  mSinkOtherRa;    // the attached sink's other pin showed Ra
 STATIC USB_TYPEC_ORIENTATION    mDockOrientation; // DisplayPort entered with the partner supplying VBUS
+STATIC USB_TYPEC_ORIENTATION    mPoweredOrientation; // host with the partner supplying VBUS (a powered hub)
 STATIC EFI_GUID                 mUsbDpGuid = VITA_USB_DP_PROTOCOL_GUID;
 
 VOID
@@ -208,6 +209,77 @@ VbusIsUnpowered (
          ((Input & SGM41542_VBUS_GOOD) == 0);
 }
 
+/*
+ * A powered hub (or a dock that does no Power Delivery) feeds VBUS into
+ * this port and shows Rp on one CC pin, so the port is the power sink. Its
+ * USB data lines still expect a host here: the mouse on such a hub worked
+ * in the UEFI menus and vanished in Windows, because the controller was
+ * only handed over when this end supplied the 5 V (November 30, 2026).
+ *
+ * With Rd on both pins, the pin that sees the partner's Rp gives the plug's
+ * orientation for the SuperSpeed lanes. If VBUS is there and neither pin
+ * settles on one Rp (a cable with no CC wire), the normal orientation is
+ * used: USB 2.0 devices do not depend on it. The boost converter stays off.
+ */
+STATIC
+USB_TYPEC_ORIENTATION
+ReadPoweredOrientation (
+  VOID
+  )
+{
+  UINTN                  Elapsed;
+  UINTN                  StableMs;
+  USB_TYPEC_ORIENTATION  Previous;
+  USB_TYPEC_ORIENTATION  Current;
+  UINT8                  Status;
+  UINT8                  Power;
+  UINT8                  Input;
+  UINT8                  Cc1;
+  UINT8                  Cc2;
+
+  // The partner must really be supplying VBUS: both detectors readable,
+  // and at least one of them seeing it.
+  if (!ReadRegister (HUSB311_ADDRESS, HUSB311_POWER_STATUS, &Power, 1) ||
+      !ReadRegister (SGM41542_ADDRESS, SGM41542_INPUT_STATUS, &Input, 1) ||
+      ((Power & HUSB311_INITIALIZING) != 0) ||
+      (((Power & HUSB311_VBUS_PRESENT) == 0) && ((Input & SGM41542_VBUS_GOOD) == 0)))
+  {
+    return UsbTypeCOrientationUnknown;
+  }
+
+  Previous = UsbTypeCOrientationUnknown;
+  StableMs = 0;
+  for (Elapsed = 0; Elapsed < ATTACH_TIMEOUT_MS; Elapsed += ATTACH_POLL_MS) {
+    MicroSecondDelay (ATTACH_POLL_MS * 1000);
+    Current = UsbTypeCOrientationUnknown;
+    if (ReadRegister (HUSB311_ADDRESS, HUSB311_CC_STATUS, &Status, 1) &&
+        ((Status & HUSB311_CC_LOOKING) == 0) &&
+        ((Status & HUSB311_CC_AS_SINK) != 0))
+    {
+      Cc1 = Status & 3;
+      Cc2 = (Status >> 2) & 3;
+      if ((Cc1 != 0) && (Cc2 == 0)) {
+        Current = UsbTypeCOrientationNormal;
+      } else if ((Cc2 != 0) && (Cc1 == 0)) {
+        Current = UsbTypeCOrientationReverse;
+      }
+    }
+
+    if (Current != Previous) {
+      Previous = Current;
+      StableMs = 0;
+    } else if (Current != UsbTypeCOrientationUnknown) {
+      StableMs += ATTACH_POLL_MS;
+      if (StableMs >= ATTACH_DEBOUNCE_MS) {
+        return Current;
+      }
+    }
+  }
+
+  DEBUG ((DEBUG_INFO, "Vita Pro USB-C: VBUS from the partner but no single Rp, assuming CC1\n"));
+  return UsbTypeCOrientationNormal;
+}
+
 STATIC
 USB_TYPEC_ORIENTATION
 WaitForSink (
@@ -330,6 +402,15 @@ UsbPortPowerEnable (
     return;
   }
 
+  // Already a host on the partner's VBUS: leave the port as it is.
+  if ((mPoweredOrientation != UsbTypeCOrientationUnknown) &&
+      (UsbTypeCGetOrientation (0) != UsbTypeCOrientationUnknown))
+  {
+    return;
+  }
+
+  mPoweredOrientation = UsbTypeCOrientationUnknown;
+
   Status = gBS->LocateHandleBuffer (ByProtocol, &gRockchipI2cMasterProtocolGuid, NULL, &Count, &Handles);
   if (EFI_ERROR (Status)) {
     return;
@@ -387,7 +468,23 @@ UsbPortPowerEnable (
 
   MicroSecondDelay (20000);
   if (!VbusIsUnpowered ()) {
-    DEBUG ((DEBUG_INFO, "Vita Pro USB-C: VBUS active or unavailable, staying in sink mode\n"));
+    //
+    // The partner supplies VBUS. Stay the power sink (Rd, boost off), and
+    // if it is there to stay, let the USB controller run as a host on it.
+    //
+    mPoweredOrientation = ReadPoweredOrientation ();
+    if (mPoweredOrientation != UsbTypeCOrientationUnknown) {
+      UpdateRegister (
+        HUSB311_ADDRESS,
+        HUSB311_TCPC_CTRL,
+        HUSB311_PLUG_REVERSE,
+        (mPoweredOrientation == UsbTypeCOrientationReverse) ? HUSB311_PLUG_REVERSE : 0
+        );
+      DEBUG ((DEBUG_INFO, "Vita Pro USB-C: partner supplies VBUS, USB host on CC%u\n", mPoweredOrientation));
+    } else {
+      DEBUG ((DEBUG_INFO, "Vita Pro USB-C: VBUS active or unavailable, staying in sink mode\n"));
+    }
+
     return;
   }
 
@@ -488,7 +585,25 @@ UsbTypeCGetOrientation (
       mDockOrientation = UsbTypeCOrientationUnknown;
     }
 
-    return mDockOrientation;
+    if (mDockOrientation != UsbTypeCOrientationUnknown) {
+      return mDockOrientation;
+    }
+
+    // A powered hub: the host role lasts as long as its VBUS does. The
+    // charger's detector counts too; the TCPC comparator alone drops out
+    // for a moment when a Power Delivery source renegotiates.
+    if (mPoweredOrientation != UsbTypeCOrientationUnknown) {
+      UINT8  Input;
+
+      if (!ReadRegister (HUSB311_ADDRESS, HUSB311_POWER_STATUS, &Power, 1) ||
+          !ReadRegister (SGM41542_ADDRESS, SGM41542_INPUT_STATUS, &Input, 1) ||
+          (((Power & HUSB311_VBUS_PRESENT) == 0) && ((Input & SGM41542_VBUS_GOOD) == 0)))
+      {
+        mPoweredOrientation = UsbTypeCOrientationUnknown;
+      }
+    }
+
+    return mPoweredOrientation;
   }
 
   // Refresh the hardware timeout for the OS handoff. Firmware timers stop

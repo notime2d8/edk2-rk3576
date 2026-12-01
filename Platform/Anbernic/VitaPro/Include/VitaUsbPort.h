@@ -65,9 +65,10 @@ typedef struct {
   unsigned int    Millivolts;    // contract; 0 without one
   unsigned int    Milliamps;
   unsigned int    Flags;
-  unsigned int    CapsSeen;
+  // Totals since the firmware started, over every attachment.
+  unsigned int    CapsSeen;      // offers (Source_Capabilities) received
   unsigned int    Contracts;
-  unsigned int    HardResets;
+  unsigned int    HardResets;    // received and sent
   unsigned int    TxFailures;
   unsigned int    BusErrors;
 } VITA_USB_PD_STATUS;
