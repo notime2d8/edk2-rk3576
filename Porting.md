@@ -2,6 +2,9 @@
 
 Paths written `<work>/...` are test kits kept outside this repository;
 `<toolchain>` is the extracted Wine, WDK and iasl tool set.
+The Windows driver sources, packaging scripts and Mesa patches named below
+live in the separate woa-rk3576 and wddm-mali-g52 forks, not in this
+repository.
 
 Status as of November 28, 2026. The test target is Windows 11 23H2 ARM64
 booted from TF1. The main test card's working installation was backed up
@@ -15,7 +18,7 @@ testing are separate milestones.
 | Hardware | What we have verified | Work remaining |
 | --- | --- | --- |
 | TF1 and Windows boot | UEFI, WinPE, Setup, and the installed 23H2 desktop boot from the primary microSD with `dwcmshc`, at High Speed (50 MHz, 3.3 V). | Revalidate from a freshly prepared image whenever boot or storage packages change. Test the UHS-I (SDR104) kit in `<work>/sd-uhs/`. |
-| HDMI and Mali-G52 | HDMI reached Windows. With Mali `7.11.32.717` (WDDM 2.0), a desktop trace recorded 38,480 completed GPU jobs and no failed or stalled jobs over 342 seconds. | Test the upstream ci `maliwddm` `1.53.16.146` (`wddm-mali-g52@9d2def3`: vsync at the mode's own rate, batched frees, HDMI 2.0 scrambling) staged by the Pro image. Longer application testing, HDMI hot-plug and audio, and dual displays. Keep Basic Display available for recovery. The [Mali boot guard](Platform/Anbernic/VitaPro/WindowsDrivers/MaliGuard/README.md) automates that fallback but has not run on hardware yet. |
+| HDMI and Mali-G52 | HDMI reached Windows. With Mali `7.11.32.717` (WDDM 2.0), a desktop trace recorded 38,480 completed GPU jobs and no failed or stalled jobs over 342 seconds. | Test the upstream ci `maliwddm` `1.53.16.146` (`wddm-mali-g52@9d2def3`: vsync at the mode's own rate, batched frees, HDMI 2.0 scrambling) staged by the Pro image. Longer application testing, HDMI hot-plug and audio, and dual displays. Keep Basic Display available for recovery. The Mali boot guard automates that fallback but has not run on hardware yet. |
 | Internal DSI and rotation | The TD4310 panel worked in UEFI with the internal-panel build. A separate DSI graphics trial reported a 1080×1920 framebuffer and completed GPU jobs. | The main card still had no usable internal output in the HDMI-enabled configuration. Verify fallback with HDMI absent, then rotation in WinPE, the Windows preparing screen, Setup, and the desktop. |
 | USB-C host | USB keyboard and mouse worked through Setup using Windows xHCI and `VitaUsbCPower`. A spare-card cold boot with an empty port later detected a CC1 attachment and recorded 13 charger watchdog refreshes. | Validate late attach in the other orientation, repeated hot-plug, hubs, SuperSpeed, and charging transitions. |
 | Audio | Playback worked on hardware after installing the ES8388 Driver Store package `1.0.0.12`. The path uses I²C3, SAI1, and PL330 DMA. | The built-in speakers worked. Recheck them on the Pro image, which has upstream I²C, DMA, SAI and WaveRT drivers. Verify the headphone route and jack detection. A start error appeared in the logs despite audible playback. |
@@ -70,7 +73,7 @@ Rotation in the Mali driver is ready to test in
   panel is the GOP's primary output, so test with firmware that selects
   by live hot-plug (the `internal-panel` session's `ip1`/`ip2`).
 [Display code](Silicon/Rockchip/RK3576/Drivers/RK3576Dxe/Display.c) ·
-[Rotation helper notes](Platform/Anbernic/VitaPro/WindowsDrivers/SetupDisplay/README.md)
+Rotation helper notes
 
 ### USB power, regulators, and clocks
 
@@ -90,7 +93,7 @@ programmed values on that boot. The current board source requests
 rail voltage, sustained Windows frequency, and the cause of earlier
 restarts remain unverified.
 [Vita Pro board configuration](Platform/Anbernic/VitaPro/VitaPro.dsc) ·
-[USB service source](Platform/Anbernic/VitaPro/WindowsDrivers/UsbC)
+USB service source
 
 ### ACPI and driver binding
 
@@ -106,12 +109,12 @@ restarts remain unverified.
   conditions match. It records results in
   `C:\Windows\VitaWiFiAutoRetry.log`. The automatic path needs a hardware
   boot to confirm it.
-  [Wi-Fi retry source](Platform/Anbernic/VitaPro/WindowsDrivers/WiFi/RetryService.c)
+  Wi-Fi retry source
 - Touch reset is part of the internal-panel preparation path. Check the
   reset pin when HDMI wins and that path is skipped. This is a lead for
   the touchscreen problem. The TaishanPi 3M Goodix driver is a reference for
   SPB and VHF integration. Vita Pro needs its own RMI4 protocol support.
-  [Vita Pro touch driver](Platform/Anbernic/VitaPro/WindowsDrivers/Touch) ·
+  Vita Pro touch driver ·
   [TaishanPi 3M reference](docs/boards/tspi3m.md)
 - A staged update can leave the old driver bound. This mattered for audio
   and Wi-Fi. Check the active driver version and service binary path on the
@@ -127,8 +130,8 @@ restarts remain unverified.
    compatibility settings. Verify the ARM64 PE machine type and dependencies
    against the installed OS. Use the upstream signed package where it already
    matches the target and works on hardware.
-   [Vita Pro driver build notes](Platform/Anbernic/VitaPro/WindowsDrivers/README.md) ·
-   [WDK build script](Platform/Anbernic/VitaPro/WindowsDrivers/Packaging/Build-WdkDrivers.ps1)
+   Vita Pro driver build notes ·
+   WDK build script
 2. **Package by INF.** Keep each INF, SYS, catalog, required firmware or other
    payloads, and its license together. Use DIRID 13 for compatible drivers
    so that the service binary resolves to `%13%\driver.sys`. For a driver
@@ -161,7 +164,7 @@ restarts remain unverified.
    Driver Store. Upstream saw this delete `System32\maliumd*.dll` that the
    current Mali package had copied under the same names, leaving Code 43.
    [Microsoft PnPUtil command reference](https://learn.microsoft.com/en-us/windows-hardware/drivers/devtest/pnputil-command-syntax) ·
-   [WDK test installer](Platform/Anbernic/VitaPro/WindowsDrivers/Packaging/Install-WdkTestDrivers.ps1)
+   WDK test installer
 5. **Change one component per boot trial.** Back up the known-working FIT,
    UEFI settings, BCD, and test driver package. Keep a way to boot WinPE for
    offline rollback. On an installed Vita Pro SD card, match the SPL and
@@ -233,8 +236,8 @@ has not been booted yet.
 - **WinPE:** unchanged from the earlier images, based on woa-rk3576 0.5.0.
 - **Firmware:** the HDMI variant, on edk2-rk3576 `3508631` with the
   edk2-rk3588 SpiLib fix.
-[Image builder](Platform/Anbernic/VitaPro/WindowsDrivers/SetupDisplay/BuildProUpstreamImage.py) ·
-[Image staging scripts](Platform/Anbernic/VitaPro/WindowsDrivers/SetupDisplay/ProImage)
+Image builder ·
+Image staging scripts
 
 The previous full images staged the 1.0.0.10 drivers. The main card had
 moved past them through WinPE maintenance updates, so the Pro image takes
@@ -412,7 +415,7 @@ The card was given `C:\VitaMali\gpu.disable`, so the next boot uses Basic
 Display, and `C:\VitaTools\MaliFix` holds two steps:
 1. `Try-MaliLegacySettings` restores those three settings.
 2. `Rollback-Mali050` installs the 0.5.0 package.
-[Mali fix scripts](Platform/Anbernic/VitaPro/WindowsDrivers/MaliGuard/MaliFix)
+Mali fix scripts
 
 Read the bugcheck variables after any unexplained restart. They live in
 the FIT `nvdata` image, at 0x1550048 in the card's firmware region.
@@ -549,7 +552,7 @@ for driver binding.
    package's matching test certificate, install the full package, reboot,
    and verify the driver version bound to `ACPI\RKCP7402`. Keep the baseline
    package and Basic Display recovery available. Install the
-   [Mali boot guard](Platform/Anbernic/VitaPro/WindowsDrivers/MaliGuard/README.md)
+   Mali boot guard
    after the package so that a failed start falls back to Basic Display on
    the next boot. Check HDMI acceleration,
    then boot without HDMI and verify internal-panel output and orientation
@@ -559,7 +562,7 @@ for driver binding.
    `certs/` and `drivers/` at the ZIP root. The 0.5.0 release ZIP puts both
    under `rk3576-drivers/`. Teach the builder to accept the release layout
    before using it to produce and test a fresh deployment image.
-   [Vita Pro setup image builder](Platform/Anbernic/VitaPro/WindowsDrivers/SetupDisplay/BuildSetupDisplayImage.py)
+   Vita Pro setup image builder
 
 #### Mesa 26.3.1 port
 
@@ -574,8 +577,8 @@ lowering code. A three-way merge from the 26.2.0 baseline also exposed
 changes to batch submission, resource copies, and compiler bitfields.
 [Mesa 26.3.1 release notes](https://docs.mesa3d.org/relnotes/26.3.1.html) ·
 [Frontend removal](https://gitlab.freedesktop.org/mesa/mesa/-/commit/1f9af627b12f6085768b0363b4b8708f685ef063) ·
-[Restore patch](Platform/Anbernic/VitaPro/WindowsDrivers/Mesa/0001-restore-d3d10umd.patch) ·
-[Mali patch](Platform/Anbernic/VitaPro/WindowsDrivers/Mesa/0002-port-mali-wddm.patch)
+Restore patch ·
+Mali patch
 
 Prepare a fresh source tree with the official tarball and the driver
 checkout at `a89fc3aa581cbaf601dd91384142b1017014359d`. The script verifies
@@ -636,7 +639,7 @@ Rusticl uses the Windows pipe loader to open Mali through the existing
 The Windows build needs Rust and bindgen, an ARM64 LLVM and Clang build,
 SPIRV-Tools, an LLVM SPIR-V translator built against the same LLVM version,
 and the libclc SPIR-V libraries. The Khronos loader is a separate DLL.
-[Rusticl source patch](Platform/Anbernic/VitaPro/WindowsDrivers/Mesa/0003-port-rusticl.patch) ·
+Rusticl source patch ·
 [Original OpenCL build recipe](https://github.com/gahingwoo/wddm-mali-g52/blob/a89fc3aa581cbaf601dd91384142b1017014359d/.github/workflows/opencl.yml)
 
 PanVK uses Mesa 26.3.1's `pan_kmod` sync provider on Windows with the
@@ -644,7 +647,7 @@ Mali libdrm shim. The device clones that provider for Vulkan synchronization.
 This replaces the downstream provider setup that ran in the Vulkan device
 constructor. Build with `-Dvulkan-drivers=panfrost` and include the DirectX
 headers used by the Windows swap chain.
-[PanVK source patch](Platform/Anbernic/VitaPro/WindowsDrivers/Mesa/0004-port-panvk.patch)
+PanVK source patch
 
 A PanVK test package is ready in `<work>/panvk/`. It is the
 0.5.0 Mali package (`7.11.34.2631`) with only the Vulkan driver, its

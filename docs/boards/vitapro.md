@@ -14,6 +14,37 @@ The D-pad sends arrow keys, A sends Enter, B sends Esc, and Menu opens
 UEFI setup during the boot countdown. The serial console is UART0 at
 1500000 baud, 8N1.
 
+## About this port
+
+This is an **unofficial, test-quality** port of
+[edk2-rk3576](https://github.com/gahingwoo/edk2-rk3576) to the Anbernic RG
+Vita Pro handheld (Rockchip RK3576), kept on branch `rg-vita-pro` of a fork.
+Anbernic and the upstream project do not support it. It is test firmware run
+from a microSD card: use it at your own risk.
+
+Firmware support includes the MIPI DSI panel (TD4310) and HDMI, battery and
+charger (CW2217, SGM41542) with a charge limit, a USB-C port manager with a
+USB Power Delivery sink, host role and optional DisplayPort Alt Mode, SD
+UHS-I on TF1 and TF2, RK806 power-off and restart, RTL8852BE Wi-Fi power
+sequencing, Bluetooth on UART6, HDMI audio, rumble and an off-mode charge
+screen. Windows on the handheld needs the Vita Pro drivers, which live in
+the separate woa-rk3576 and wddm-mali-g52 forks, not in this repository.
+Tested results and open work: [porting notes](../../Porting.md).
+
+The test build used during bring-up:
+
+```bash
+git submodule update --init --recursive
+scripts/setup-host.sh
+scripts/build-spl.sh vitapro
+VITA_PANEL_VP=1 VITA_CPU_TEST=CPU1800RAILS scripts/build.sh vitapro hdmi-nldo3-test
+scripts/package.sh vitapro
+```
+
+All credit for the RK3576 EDK2 port goes to Ga Hing Woo (gahingwoo) and the
+edk2-rk3576 contributors; this port only adds the RG Vita Pro board on top.
+The firmware is BSD-2-Clause-Patent; imported code keeps its own terms.
+
 ## Build
 
 Set up the host and the Linux device-tree include mirror as described in
@@ -140,7 +171,7 @@ and Wi-Fi drivers during its first boot. It also stages the NPU and
 video decoder packages for use with their firmware setup options.
 The staged packages and test certificates are available in
 `C:\VitaTools` after installation. The image awaits handheld validation.
-[Vita Pro Windows hardware driver build instructions](../../Platform/Anbernic/VitaPro/WindowsDrivers/README.md)
+Vita Pro Windows hardware driver build instructions
 
 ### External HDMI firmware test
 
@@ -160,7 +191,7 @@ HDMI audio still need driver work.
   WiFiCx and NetAdapterCx for 23H2. Firmware describes the legacy PCIe
   interrupt route in ACPI. Driver start, interrupts, DMA, scanning, and
   connection still need testing on the handheld.
-  [Vita Pro driver build instructions](../../Platform/Anbernic/VitaPro/WindowsDrivers/README.md#rtl8852be-wi-fi)
+  Vita Pro driver build instructions
   [rtw89-win](https://github.com/Meari-Prototype/rtw89-win/blob/main/README.en.md)
   [Upstream porting guide](https://github.com/Meari-Prototype/rtw89-win/blob/main/docs/en/porting.md)
   [WiFiCx version compatibility](https://learn.microsoft.com/en-us/windows-hardware/drivers/netcx/building-a-wificx-driver-for-multiple-versions-of-windows)
@@ -175,7 +206,7 @@ HDMI audio still need driver work.
   query. I²C6 stays under firmware control in Windows and uses the same
   transaction lock for telemetry and the HYM8563 RTC. The driver package
   and a PowerShell readout both await validation on the handheld.
-  [Vita Pro battery installation and testing](../../Platform/Anbernic/VitaPro/WindowsDrivers/README.md#battery-and-charger)
+  Vita Pro battery installation and testing
 - **USB-C.** The `VitaUsbCPower` Windows startup service polls the HUSB311
   and refreshes the SGM41542 watchdog through UEFI runtime services.
   Windows' inbox xHCI driver handles data. This combination kept USB input
@@ -225,7 +256,7 @@ The upright SD image rotates the boot logo in the native framebuffer
 and publishes its position and orientation through ACPI BGRT. WinPE
 and Windows Setup request the panel's upright landscape mode after
 loading the Mali-G52 driver.
-[Landscape setup test image](../../Platform/Anbernic/VitaPro/WindowsDrivers/SetupDisplay/README.md)
+Landscape setup test image
 
 ### Windows power button
 

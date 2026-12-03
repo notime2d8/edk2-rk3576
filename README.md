@@ -10,6 +10,8 @@ English | [简体中文](README.zh-CN.md)
 UEFI firmware (EDK2 / TianoCore) for Rockchip RK3576 boards. It boots Linux
 the way a PC does, and Windows 11 23H2 on all three boards.
 
+> **This fork** adds an unofficial Anbernic RG Vita Pro port on branch `rg-vita-pro`: see [docs/boards/vitapro.md](docs/boards/vitapro.md). All credit for edk2-rk3576 goes to [gahingwoo](https://github.com/gahingwoo/edk2-rk3576).
+
 ```
 BootROM -> U-Boot SPL -> TF-A BL31 -> EDK2 (BL33) -> OS
 ```
