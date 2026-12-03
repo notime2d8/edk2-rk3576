@@ -10,6 +10,13 @@ DefinitionBlock ("Dsdt.aml", "DSDT", 2, "RKCP  ", "RKVITA  ", 1)
 
     // Primary microSD uses SDMMC0 and active-low hardware card detect
     // on GPIO0_A7. Firmware keeps the GPIO0_B6 supply switch asserted.
+    // Its pad supply, vccio_sd_s0, is RK806 PLDO5 on I2C1 at 0x23: the
+    // dwcmshc driver sets it for UHS-I when setup enables "SD card UHS-I".
+    // GPIO0_B6 also powers the second slot (SDMMC1), so the OS never
+    // switches it.
+#define SDMMC_VQMMC_RK806_PLDO      5
+#define SDMMC_VQMMC_RK806_I2C_BASE  0x2AC40000
+#define SDMMC_VQMMC_RK806_I2C_ADDR  0x23
     include ("Gpio.asl")
     include ("Sdhc.asl")
     include ("Tf2.asl")

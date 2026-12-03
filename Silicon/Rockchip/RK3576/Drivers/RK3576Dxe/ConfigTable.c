@@ -378,6 +378,33 @@ SetupConfigTableVariables (
   }
 
   //
+  // SdUhs: UHS-I for the SD card in ACPI mode.  Shown only on a board whose
+  // SD pad supply the OS driver can set (SdUhsSupported).
+  //
+  Var8   = FixedPcdGetBool (PcdSdUhsSupported) ? 1 : 0;
+  Status = gRT->SetVariable (
+                  L"SdUhsSupported",
+                  &gRK3576DxeFormSetGuid,
+                  EFI_VARIABLE_BOOTSERVICE_ACCESS,
+                  sizeof (Var8),
+                  &Var8
+                  );
+  ASSERT_EFI_ERROR (Status);
+
+  Size   = sizeof (UINT8);
+  Status = gRT->GetVariable (
+                  L"SdUhs",
+                  &gRK3576DxeFormSetGuid,
+                  NULL,
+                  &Size,
+                  &Var8
+                  );
+  if (EFI_ERROR (Status)) {
+    Status = PcdSet8S (PcdSdUhs, FixedPcdGet8 (PcdSdUhsDefault));
+    ASSERT_EFI_ERROR (Status);
+  }
+
+  //
   // AcpiSaradc: the SARADC and the board's keys on it for the OS.  Shown
   // only on a board whose AcpiTables carry a SARADC SSDT
   // (AcpiSaradcSupported).

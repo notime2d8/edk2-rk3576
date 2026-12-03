@@ -1278,6 +1278,34 @@ NotifyLoadedImage (
   }
 }
 
+//
+// SD card UHS-I test mode (setup option PcdSdUhs): \_SB.SDUH selects the
+// SDHC _DSD that offers 1.8 V signalling and names the RK806 PLDO behind
+// vqmmc (Sdhc.asl). Only on a board that sets PcdSdUhsSupported; the DSDT
+// checksum is updated at ExitBootServices.
+//
+STATIC
+VOID
+AcpiPublishSdUhs (
+  VOID
+  )
+{
+  EFI_STATUS  Status;
+
+  if (!FixedPcdGetBool (PcdSdUhsSupported) || (mDsdtTable == NULL) ||
+      (PcdGet8 (PcdSdUhs) == 0))
+  {
+    return;
+  }
+
+  Status = AcpiUpdateSdtNameInteger (mDsdtTable, "SDUH", 1);
+  DEBUG ((
+    EFI_ERROR (Status) ? DEBUG_ERROR : DEBUG_INFO,
+    "AcpiPlatform: SD card UHS-I offered to the OS: %r\n",
+    Status
+    ));
+}
+
 STATIC
 VOID
 EFIAPI
@@ -1290,6 +1318,7 @@ NotifyReadyToBoot (
 
   AcpiPublishEdid ();
   AcpiPublishBacklight ();
+  AcpiPublishSdUhs ();
 
   EfiCreateProtocolNotifyEvent (
     &gEfiLoadedImageProtocolGuid,

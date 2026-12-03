@@ -24,6 +24,12 @@
 #include <Soc.h>
 #include <VarStoreData.h>
 
+STATIC
+VOID
+ResetSdCard (
+  VOID
+  );
+
 VOID
 EFIAPI
 SdmmcIoMux (
@@ -34,6 +40,9 @@ SdmmcIoMux (
   GpioPinWrite (0, GPIO_PIN_PB6, TRUE);
   GpioPinSetDirection (0, GPIO_PIN_PB6, GPIO_PIN_OUTPUT);
   GpioPinSetFunction (0, GPIO_PIN_PB6, 0);
+
+  /* Back to 3.3 V signalling if Windows left the card at 1.8 V. */
+  ResetSdCard ();
 
   MmioWrite32 (CRU_CLKGATE_CON (42), BIT16);
   MmioWrite32 (CRU_CLKGATE_CON (43), BIT17 | BIT18);
@@ -146,7 +155,6 @@ ConfigureGamepad (
   SetGpioOutput (0, GPIO_PIN_PD3, TRUE); // Stick MCU enable.
 }
 
-#ifdef VITA_HDMI_NLDO3_TEST
 
 #define RK806_CHIP_NAME_REG      0x5A
 #define RK806_POWER_EN3          0x03
@@ -157,7 +165,7 @@ ConfigureGamepad (
 
 STATIC
 EFI_I2C_MASTER_PROTOCOL *
-FindHdmiPmicBus (
+FindRk806Bus (
   VOID
   )
 {
@@ -192,7 +200,7 @@ FindHdmiPmicBus (
 
 STATIC
 BOOLEAN
-ReadHdmiPmic (
+ReadRk806 (
   IN  EFI_I2C_MASTER_PROTOCOL  *Master,
   IN  UINT8                    Register,
   OUT UINT8                    *Value,
@@ -212,7 +220,7 @@ ReadHdmiPmic (
 
 STATIC
 BOOLEAN
-WriteHdmiPmic (
+WriteRk806 (
   IN EFI_I2C_MASTER_PROTOCOL  *Master,
   IN UINT8                    Register,
   IN UINT8                    Value
@@ -226,6 +234,122 @@ WriteHdmiPmic (
                                )) && (Request.Operation[0].LengthInBytes == sizeof (Data));
 }
 
+//
+// SD card pad supply and power, reset at every boot before UEFI touches the
+// card (UEFI only uses it from BDS on).
+//
+// vccio_sd_s0 is RK806 PLDO5. With "SD card UHS-I" on, Windows switches it to
+// 1.8 V during card start-up, and the card then stays in 1.8 V signalling
+// until it loses power. Nothing in Windows cuts that power: GPIO0_B6 also
+// feeds the second slot. So after a restart the card may still be at 1.8 V
+// with PLDO5 still at 1.8 V. Here PLDO5 goes back to 3.3 V (while the card is
+// still powered, as Linux does before a power-off), and only once that has
+// been read back is the card power-cycled, so that UEFI and Windows find a
+// fresh card at 3.3 V. If the PMIC can't be reached, nothing changes: a card
+// left at 1.8 V with PLDO5 at 1.8 V still works, only without UHS.
+//
+#define RK806_PLDO5_ON_VSEL      0x52
+#define RK806_PLDO_SEL_3V3       0xE0 // 500000 uV + 224 * 12500 uV
+#define SD_POWER_OFF_US          100000
+#define SD_POWER_ON_US           20000
+
+STATIC EFI_EVENT  mSdResetEvent;
+STATIC VOID       *mSdResetRegistration;
+STATIC BOOLEAN    mSdResetDone;
+
+STATIC
+BOOLEAN
+ResetSdCardPower (
+  VOID
+  )
+{
+  EFI_I2C_MASTER_PROTOCOL  *Master;
+  UINT8                    Selector;
+  UINT8                    Check;
+  BOOLEAN                  Cycle;
+
+  Master = FindRk806Bus ();
+  if (Master == NULL) {
+    return FALSE; // I2C1 not up yet; try again when it is
+  }
+
+  if (!ReadRk806 (Master, RK806_PLDO5_ON_VSEL, &Selector, 1)) {
+    DEBUG ((DEBUG_ERROR, "Vita Pro SD: unable to read RK806 PLDO5, card left as it is\n"));
+    return TRUE;
+  }
+
+  Cycle = (PcdGet8 (PcdSdUhs) != 0);
+  if (Selector != RK806_PLDO_SEL_3V3) {
+    if (!WriteRk806 (Master, RK806_PLDO5_ON_VSEL, RK806_PLDO_SEL_3V3) ||
+        !ReadRk806 (Master, RK806_PLDO5_ON_VSEL, &Check, 1) ||
+        (Check != RK806_PLDO_SEL_3V3))
+    {
+      WriteRk806 (Master, RK806_PLDO5_ON_VSEL, Selector);
+      DEBUG ((DEBUG_ERROR, "Vita Pro SD: PLDO5 is 0x%02x and could not be set to 3.3 V, card left as it is\n", Selector));
+      return TRUE;
+    }
+
+    Cycle = TRUE;
+  }
+
+  if (Cycle) {
+    GpioPinWrite (0, GPIO_PIN_PB6, FALSE);
+    MicroSecondDelay (SD_POWER_OFF_US);
+    GpioPinWrite (0, GPIO_PIN_PB6, TRUE);
+    MicroSecondDelay (SD_POWER_ON_US);
+  }
+
+  DEBUG ((
+    DEBUG_INFO,
+    "Vita Pro SD: PLDO5 was 0x%02x, now 3.3 V; card power %a\n",
+    Selector,
+    Cycle ? "cycled" : "left on"
+    ));
+  return TRUE;
+}
+
+STATIC
+VOID
+EFIAPI
+OnRk806BusInstalled (
+  IN EFI_EVENT  Event,
+  IN VOID       *Context
+  )
+{
+  if (!mSdResetDone && ResetSdCardPower ()) {
+    mSdResetDone = TRUE;
+    gBS->CloseEvent (Event);
+  }
+}
+
+STATIC
+VOID
+ResetSdCard (
+  VOID
+  )
+{
+  EFI_STATUS  Status;
+
+  if (mSdResetDone) {
+    return;
+  }
+
+  if (ResetSdCardPower ()) {
+    mSdResetDone = TRUE;
+    return;
+  }
+
+  Status = gBS->CreateEvent (EVT_NOTIFY_SIGNAL, TPL_CALLBACK, OnRk806BusInstalled, NULL, &mSdResetEvent);
+  if (!EFI_ERROR (Status)) {
+    Status = gBS->RegisterProtocolNotify (&gRockchipI2cMasterProtocolGuid, mSdResetEvent, &mSdResetRegistration);
+  }
+
+  if (EFI_ERROR (Status)) {
+    DEBUG ((DEBUG_ERROR, "Vita Pro SD: unable to wait for I2C1: %r\n", Status));
+  }
+}
+
+#ifdef VITA_HDMI_NLDO3_TEST
 STATIC
 VOID
 ConfigureHdmiRailForTest (
@@ -239,33 +363,33 @@ ConfigureHdmiRailForTest (
   UINT8                    Selector;
   BOOLEAN                  WasEnabled;
 
-  Master = FindHdmiPmicBus ();
+  Master = FindRk806Bus ();
   if ((Master == NULL) ||
-      !ReadHdmiPmic (Master, RK806_CHIP_NAME_REG, Chip, sizeof (Chip)) ||
+      !ReadRk806 (Master, RK806_CHIP_NAME_REG, Chip, sizeof (Chip)) ||
       (Chip[0] != 0x80) || ((Chip[1] & 0xF0) != 0x60) ||
-      !ReadHdmiPmic (Master, RK806_NLDO3_ON_VSEL, &OriginalSelector, 1) ||
-      !ReadHdmiPmic (Master, RK806_POWER_EN3, &Power, 1)) {
+      !ReadRk806 (Master, RK806_NLDO3_ON_VSEL, &OriginalSelector, 1) ||
+      !ReadRk806 (Master, RK806_POWER_EN3, &Power, 1)) {
     DEBUG ((DEBUG_ERROR, "Vita Pro HDMI: unable to identify RK806 or read NLDO3\n"));
     return;
   }
 
   WasEnabled = (Power & RK806_NLDO3_ENABLE) != 0;
   if ((OriginalSelector != RK806_NLDO3_TEST_SEL) &&
-      (!WriteHdmiPmic (Master, RK806_NLDO3_ON_VSEL, RK806_NLDO3_TEST_SEL) ||
-       !ReadHdmiPmic (Master, RK806_NLDO3_ON_VSEL, &Selector, 1) ||
+      (!WriteRk806 (Master, RK806_NLDO3_ON_VSEL, RK806_NLDO3_TEST_SEL) ||
+       !ReadRk806 (Master, RK806_NLDO3_ON_VSEL, &Selector, 1) ||
        (Selector != RK806_NLDO3_TEST_SEL))) {
-    WriteHdmiPmic (Master, RK806_NLDO3_ON_VSEL, OriginalSelector);
+    WriteRk806 (Master, RK806_NLDO3_ON_VSEL, OriginalSelector);
     DEBUG ((DEBUG_ERROR, "Vita Pro HDMI: NLDO3 voltage readback failed\n"));
     return;
   }
 
   if (!WasEnabled &&
-      (!WriteHdmiPmic (Master, RK806_POWER_EN3, RK806_NLDO3_ENABLE | RK806_NLDO3_WRITE_MASK) ||
-       !ReadHdmiPmic (Master, RK806_POWER_EN3, &Power, 1) ||
+      (!WriteRk806 (Master, RK806_POWER_EN3, RK806_NLDO3_ENABLE | RK806_NLDO3_WRITE_MASK) ||
+       !ReadRk806 (Master, RK806_POWER_EN3, &Power, 1) ||
        ((Power & RK806_NLDO3_ENABLE) == 0))) {
-    WriteHdmiPmic (Master, RK806_POWER_EN3, RK806_NLDO3_WRITE_MASK);
+    WriteRk806 (Master, RK806_POWER_EN3, RK806_NLDO3_WRITE_MASK);
     if (OriginalSelector != RK806_NLDO3_TEST_SEL) {
-      WriteHdmiPmic (Master, RK806_NLDO3_ON_VSEL, OriginalSelector);
+      WriteRk806 (Master, RK806_NLDO3_ON_VSEL, OriginalSelector);
     }
 
     DEBUG ((DEBUG_ERROR, "Vita Pro HDMI: NLDO3 enable readback failed\n"));

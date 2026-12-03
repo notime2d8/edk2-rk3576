@@ -225,6 +225,16 @@
   gRK3576TokenSpaceGuid.PcdAcpiLedsSupported|FALSE|BOOLEAN|0x00010A02
   gRK3576TokenSpaceGuid.PcdAcpiLedsDefault|0|UINT8|0x00010A03
   #
+  # SD card UHS-I (SDR50/SDR104) for an ACPI OS (setup option PcdSdUhs,
+  # default PcdSdUhsDefault, off; shown only where PcdSdUhsSupported is
+  # TRUE).  It needs a board whose vqmmc is an RK806 PLDO the OS driver can
+  # set over I2C, and whose DSDT defines SDMMC_VQMMC_RK806_PLDO before
+  # including Sdhc.asl.  On, the firmware patches \_SB.SDUH to 1 and the
+  # SDHC _DSD offers 1.8 V signalling and names the regulator.
+  #
+  gRK3576TokenSpaceGuid.PcdSdUhsSupported|FALSE|BOOLEAN|0x00010A20
+  gRK3576TokenSpaceGuid.PcdSdUhsDefault|0|UINT8|0x00010A21
+  #
   # Analog audio preset: the board library sets up the SAI that carries its
   # codec (power domain, mclk, pins) and the DSDT publishes that SAI and the
   # codec for the woa-rk3576 audio drivers.  Only boards that implement it
@@ -352,6 +362,7 @@
   gRK3576TokenSpaceGuid.PcdHwWatchdog|0|UINT8|0x00000A00
   gRK3576TokenSpaceGuid.PcdAcpiPwrKey|0|UINT8|0x00000A01
   gRK3576TokenSpaceGuid.PcdAcpiLeds|0|UINT8|0x00000A02
+  gRK3576TokenSpaceGuid.PcdSdUhs|0|UINT8|0x00000A20
   gRK3576TokenSpaceGuid.PcdAcpiSaradc|0|UINT8|0x00000A10
   gRK3576TokenSpaceGuid.PcdDisplayBrightness|60|UINT8|0x00000400
   gRK3576TokenSpaceGuid.PcdFdtForceGop|0|UINT8|0x00000352

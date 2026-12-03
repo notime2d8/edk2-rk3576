@@ -113,6 +113,12 @@
   gRK3576TokenSpaceGuid.PcdAcpiNpuDefault|0
   gRK3576TokenSpaceGuid.PcdAcpiVdecDefault|0
   gRK3576TokenSpaceGuid.PcdAcpiLedsSupported|TRUE
+  # vqmmc is RK806 PLDO5 (vccio_sd_s0): "SD card UHS-I (test)" in setup.
+  gRK3576TokenSpaceGuid.PcdSdUhsSupported|TRUE
+  # On by default: the variable store lives on the boot card, so every freshly
+  # written card starts with no SdUhs variable. With the old default (0) a new
+  # card ran at Default Speed (25 MHz, 3.3 V) until UHS-I was turned on in setup.
+  gRK3576TokenSpaceGuid.PcdSdUhsDefault|1
   gRK3576TokenSpaceGuid.PcdTsadcEnable|TRUE
   gRK3576TokenSpaceGuid.PcdAnalogAudioPreset|TRUE
   gRK3576TokenSpaceGuid.PcdAcpiSaradcSupported|TRUE
