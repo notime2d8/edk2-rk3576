@@ -1,31 +1,5 @@
 /** @file
- *
- *  Rock4dAudio.c: the Radxa ROCK 4D's ES8388 headphone codec on SAI1, set
- *  up for an operating system that has no clock, power-domain or pin driver
- *  of its own (Windows with the woa-rk3576 audio drivers).
- *
- *  The same register writes as the TaishanPi 3M's Tspi3mAudio.c (the same
- *  SoC block, the same codec, the same SAI1 M0 and I2C3 M0 pin groups); only
- *  the data-out pin differs, and this board has no amplifier enable and no
- *  jack-detect GPIO.
- *
- *  Only with PcdAnalogAudioPreset.  The DSDT then publishes \_SB.SAI1 and the
- *  codec on \_SB.I2C3 (Sai1.asl, Es8388.asl); SAI1 reports itself present
- *  only if CLKSEL_CON46 holds what Rock4dAnalogAudioInit writes there.
- *
- *  Wiring, from the schematic (ROCK 4D V1.12 page 16 "Audio-CODEC", page 14
- *  "RK3576-GPIO VCCIO4/5") and the vendor kernel tree (rk3576-rock-4d.dts:
- *  157-184 es8388-sound, :457-464 &sai1, :519-535 &i2c3 es8388@10):
- *    sai1m0_mclk GPIO4 PA2, sai1m0_sclk GPIO4 PA3, sai1m0_lrck GPIO4 PA5,
- *    sai1m0_sdo0 GPIO4 PA7, sai1m0_sdi0 GPIO4 PB3 (all function 1,
- *    rk3576-pinctrl.dtsi); i2c3m0 SDA GPIO4 PB4, SCL GPIO4 PB5 (function 11),
- *    nets I2C3_SCL/SDA_M0_Audio to the ES8388 (U14) CCLK/CDATA.
- *    LOUT1/ROUT1 drive the headphone jack J18 directly (HPOUT_L/R, no
- *    amplifier).  LOUT2/ROUT2 go to the speaker amplifiers on page 24
- *    "Audio SPK", which are not fitted (every part there is NC), so the
- *    vendor tree's spk-con-gpio (GPIO2_C6) switches nothing; it is left
- *    alone.  The jack's detect is SARADC_VIN3_HP_HOOK, an analog input
- *    (io-channels = <&saradc 3> in the vendor tree), not a GPIO.
+ *  RK3576 SAI1 M0 and I2C3 M0 initialization for an external audio codec.
  *
  *  What is written, all from mainline clk-rk3576.c and pm-domains.c:
  *
@@ -34,10 +8,10 @@
  *  idle 0x128 bit 16.  Written only if the domain is off or idle.
  *
  *  CRU (0x27200000):
- *    CLKSEL_CON15 0x33C [1:0]  clk_audio_frac_1 source: 0 GPLL, 1 CPLL
- *    CLKSEL_CON14 0x338        clk_audio_frac_1 = (num << 16) | den
- *    GATE_CON01   0x804 bit 11 clk_audio_frac_1
- *    CLKSEL_CON46 0x3B8        [10:8] mclk_sai1_src = 2 (clk_audio_frac_1),
+ *    CLKSEL_CON17 0x344 [1:0]  clk_audio_frac_2 source: 0 GPLL, 1 CPLL
+ *    CLKSEL_CON16 0x340        clk_audio_frac_2 = (num << 16) | den
+ *    GATE_CON01   0x804 bit 12 clk_audio_frac_2
+ *    CLKSEL_CON46 0x3B8        [10:8] mclk_sai1_src = 3 (clk_audio_frac_2),
  *                              [7:0] divide by 1, [11] mclk_sai1 = src
  *    GATE_CON07   0x81C bit 1  hclk_audio_root
  *    GATE_CON08   0x820 bits 4, 5, 6  mclk_sai1_src, mclk_sai1, hclk_sai1
@@ -48,10 +22,13 @@
  *  IOC (0x26040000): VCCIO_IOC_MISC_CON0 0x6400 bit 1 = 0, mclk_sai1_to_io
  *  (a set-to-disable gate).
  *
- *  clk_audio_frac_1 is used, not clk_audio_frac_0, so that the HDMI audio
- *  preset (DwHdmiQpAudio.c, frac_0 for SAI6) and this one never share a
- *  divider.  As there, no PLL is reprogrammed and the fraction is used only
- *  if it is exact.
+ *  clk_audio_frac_2 is used so that this never shares a divider with the
+ *  HDMI audio preset (DwHdmiQpAudio.c, frac_0 for SAI6) or the DisplayPort
+ *  one (frac_1 at 24.576 MHz for spdif_tx3).  Sharing frac_1 with the
+ *  DisplayPort preset, which runs later, doubled this clock: every sound
+ *  on the codec played at twice the speed (Vita Pro, December 8, 2026).
+ *  As there, no PLL is reprogrammed and the fraction is used only if it is
+ *  exact.
  *
  *  NOT RUN ON HARDWARE.  It compiles.
  *
@@ -66,6 +43,7 @@
 #include <Library/IoLib.h>
 #include <Library/GpioLib.h>
 #include <Library/TimerLib.h>
+#include <Library/Rk3576Sai1Lib.h>
 
 #define AUD_CRU_BASE              0x27200000UL
 #define AUD_CRU_CPLL_CON0         (AUD_CRU_BASE + 0x01A0)   // PLL_CON(104)
@@ -73,8 +51,8 @@
 #define AUD_CRU_MODE_CON00        (AUD_CRU_BASE + 0x0280)
 #define AUD_CRU_GPLL_MODE_SHIFT   2
 #define AUD_CRU_CPLL_MODE_SHIFT   8
-#define AUD_CRU_CLKSEL_CON14      (AUD_CRU_BASE + 0x0338)
-#define AUD_CRU_CLKSEL_CON15      (AUD_CRU_BASE + 0x033C)
+#define AUD_CRU_CLKSEL_CON16      (AUD_CRU_BASE + 0x0340)
+#define AUD_CRU_CLKSEL_CON17      (AUD_CRU_BASE + 0x0344)
 #define AUD_CRU_CLKSEL_CON46      (AUD_CRU_BASE + 0x03B8)
 #define AUD_CRU_GATE_CON01        (AUD_CRU_BASE + 0x0804)
 #define AUD_CRU_GATE_CON07        (AUD_CRU_BASE + 0x081C)
@@ -98,9 +76,9 @@
 
 #define AUD_OSC_HZ                24000000U
 #define AUD_MCLK_HZ               (256U * 48000U)            // 12.288 MHz
-#define AUD_FRAC1_SEL_GPLL        0
-#define AUD_FRAC1_SEL_CPLL        1
-#define AUD_SAI1_SRC_SEL_FRAC1    2                          // audio_frac_int_p[2]
+#define AUD_FRAC2_SEL_GPLL        0
+#define AUD_FRAC2_SEL_CPLL        1
+#define AUD_SAI1_SRC_SEL_FRAC2    3                          // audio_frac_int_p[3]
 
 #define AUD_HIWORD(Mask, Val)     (((UINT32)(Mask) << 16) | (UINT32)(Val))
 
@@ -110,7 +88,7 @@
 **/
 STATIC
 UINT32
-Rock4dAudioPllRate (
+Rk3576Sai1PllRate (
   IN UINTN  Con0,
   IN UINTN  ModeShift
   )
@@ -156,7 +134,7 @@ Rock4dAudioPllRate (
 **/
 STATIC
 BOOLEAN
-Rock4dAudioExactFraction (
+Rk3576Sai1ExactFraction (
   IN  UINT32  Parent,
   IN  UINT32  Target,
   OUT UINT32  *Num,
@@ -186,7 +164,7 @@ Rock4dAudioExactFraction (
 
 STATIC
 BOOLEAN
-Rock4dAudioWait (
+Rk3576Sai1Wait (
   IN UINTN   Reg,
   IN UINT32  Mask,
   IN UINT32  Want
@@ -206,20 +184,20 @@ Rock4dAudioWait (
 
 STATIC
 VOID
-Rock4dAudioPowerDomain (
+Rk3576Sai1PowerDomain (
   VOID
   )
 {
   DEBUG ((DEBUG_INFO,
-          "Rock4dAudio: PD_AUDIO before: PWR_CON 0x%08x REPAIR 0x%08x IDLE_REQ 0x%08x ACK 0x%08x IDLE 0x%08x\n",
+          "Rk3576Sai1: PD_AUDIO before: PWR_CON 0x%08x REPAIR 0x%08x IDLE_REQ 0x%08x ACK 0x%08x IDLE 0x%08x\n",
           MmioRead32 (AUD_PMU_PWR_CON), MmioRead32 (AUD_PMU_REPAIR_STATUS),
           MmioRead32 (AUD_PMU_IDLE_REQ), MmioRead32 (AUD_PMU_IDLE_ACK),
           MmioRead32 (AUD_PMU_IDLE_STS)));
 
   if ((MmioRead32 (AUD_PMU_REPAIR_STATUS) & AUD_PD_AUDIO_PWR) == 0) {
     MmioWrite32 (AUD_PMU_PWR_CON, AUD_HIWORD (AUD_PD_AUDIO_PWR, 0));
-    if (!Rock4dAudioWait (AUD_PMU_REPAIR_STATUS, AUD_PD_AUDIO_PWR, AUD_PD_AUDIO_PWR)) {
-      DEBUG ((DEBUG_WARN, "Rock4dAudio: PD_AUDIO did not power on\n"));
+    if (!Rk3576Sai1Wait (AUD_PMU_REPAIR_STATUS, AUD_PD_AUDIO_PWR, AUD_PD_AUDIO_PWR)) {
+      DEBUG ((DEBUG_WARN, "Rk3576Sai1: PD_AUDIO did not power on\n"));
     }
   }
 
@@ -227,17 +205,17 @@ Rock4dAudioPowerDomain (
       ((MmioRead32 (AUD_PMU_IDLE_STS) & AUD_PD_AUDIO_IDLE) != 0))
   {
     MmioWrite32 (AUD_PMU_IDLE_REQ, AUD_HIWORD (AUD_PD_AUDIO_REQ, 0));
-    if (!Rock4dAudioWait (AUD_PMU_IDLE_ACK, AUD_PD_AUDIO_IDLE, 0) ||
-        !Rock4dAudioWait (AUD_PMU_IDLE_STS, AUD_PD_AUDIO_IDLE, 0))
+    if (!Rk3576Sai1Wait (AUD_PMU_IDLE_ACK, AUD_PD_AUDIO_IDLE, 0) ||
+        !Rk3576Sai1Wait (AUD_PMU_IDLE_STS, AUD_PD_AUDIO_IDLE, 0))
     {
-      DEBUG ((DEBUG_WARN, "Rock4dAudio: PD_AUDIO bus did not leave idle\n"));
+      DEBUG ((DEBUG_WARN, "Rk3576Sai1: PD_AUDIO bus did not leave idle\n"));
     }
   }
 }
 
 STATIC
 BOOLEAN
-Rock4dAudioSetMclk (
+Rk3576Sai1SetMclk (
   VOID
   )
 {
@@ -248,50 +226,51 @@ Rock4dAudioSetMclk (
   UINT32  Num;
   UINT32  Den;
 
-  Gpll = Rock4dAudioPllRate (AUD_CRU_GPLL_CON0, AUD_CRU_GPLL_MODE_SHIFT);
-  Cpll = Rock4dAudioPllRate (AUD_CRU_CPLL_CON0, AUD_CRU_CPLL_MODE_SHIFT);
+  Gpll = Rk3576Sai1PllRate (AUD_CRU_GPLL_CON0, AUD_CRU_GPLL_MODE_SHIFT);
+  Cpll = Rk3576Sai1PllRate (AUD_CRU_CPLL_CON0, AUD_CRU_CPLL_MODE_SHIFT);
 
-  if (Rock4dAudioExactFraction (Gpll, AUD_MCLK_HZ, &Num, &Den)) {
-    Sel    = AUD_FRAC1_SEL_GPLL;
+  if (Rk3576Sai1ExactFraction (Gpll, AUD_MCLK_HZ, &Num, &Den)) {
+    Sel    = AUD_FRAC2_SEL_GPLL;
     Parent = Gpll;
-  } else if (Rock4dAudioExactFraction (Cpll, AUD_MCLK_HZ, &Num, &Den)) {
-    Sel    = AUD_FRAC1_SEL_CPLL;
+  } else if (Rk3576Sai1ExactFraction (Cpll, AUD_MCLK_HZ, &Num, &Den)) {
+    Sel    = AUD_FRAC2_SEL_CPLL;
     Parent = Cpll;
   } else {
-    DEBUG ((DEBUG_WARN, "Rock4dAudio: no exact 12.288 MHz from GPLL %u or CPLL %u Hz, no audio\n",
+    DEBUG ((DEBUG_WARN, "Rk3576Sai1: no exact 12.288 MHz from GPLL %u or CPLL %u Hz, no audio\n",
             Gpll, Cpll));
     return FALSE;
   }
 
   MmioWrite32 (AUD_CRU_GATE_CON07, AUD_HIWORD (BIT1, 0));
-  MmioWrite32 (AUD_CRU_CLKSEL_CON15, AUD_HIWORD (0x3, Sel));
-  MmioWrite32 (AUD_CRU_CLKSEL_CON14, (Num << 16) | Den);
-  MmioWrite32 (AUD_CRU_GATE_CON01, AUD_HIWORD (BIT11, 0));
+  MmioWrite32 (AUD_CRU_CLKSEL_CON17, AUD_HIWORD (0x3, Sel));
+  MmioWrite32 (AUD_CRU_CLKSEL_CON16, (Num << 16) | Den);
+  MmioWrite32 (AUD_CRU_GATE_CON01, AUD_HIWORD (BIT12, 0));
 
-  // [11] mclk_sai1 = mclk_sai1_src, [10:8] src = audio_frac_1, [7:0] div 1.
-  MmioWrite32 (AUD_CRU_CLKSEL_CON46, AUD_HIWORD (0xFFF, AUD_SAI1_SRC_SEL_FRAC1 << 8));
+  // [11] mclk_sai1 = mclk_sai1_src, [10:8] src = audio_frac_2, [7:0] div 1.
+  MmioWrite32 (AUD_CRU_CLKSEL_CON46, AUD_HIWORD (0xFFF, AUD_SAI1_SRC_SEL_FRAC2 << 8));
   MmioWrite32 (AUD_CRU_GATE_CON08, AUD_HIWORD (BIT4 | BIT5 | BIT6, 0));
   MmioWrite32 (AUD_CRU_GATE_CON09, AUD_HIWORD (BIT13, 0));
   MmioWrite32 (AUD_IOC_MISC_CON0, AUD_HIWORD (BIT1, 0));
 
-  DEBUG ((DEBUG_INFO, "Rock4dAudio: mclk_sai1 = %u Hz * %u / %u (%a), out on SAI1_MCLK_M0\n",
-          Parent, Num, Den, (Sel == AUD_FRAC1_SEL_GPLL) ? "GPLL" : "CPLL"));
+  DEBUG ((DEBUG_INFO, "Rk3576Sai1: mclk_sai1 = %u Hz * %u / %u (%a), out on SAI1_MCLK_M0\n",
+          Parent, Num, Den, (Sel == AUD_FRAC2_SEL_GPLL) ? "GPLL" : "CPLL"));
   return TRUE;
 }
 
 VOID
-Rock4dAnalogAudioInit (
+EFIAPI
+Rk3576Sai1Init (
   VOID
   )
 {
-  Rock4dAudioPowerDomain ();
+  Rk3576Sai1PowerDomain ();
 
   // The bus clocks the OS drivers need and nothing else turns on for them.
   MmioWrite32 (AUD_CRU_GATE_CON12, AUD_HIWORD (BIT2 | BIT14, 0));
   MmioWrite32 (AUD_CRU_GATE_CON18, AUD_HIWORD (BIT5 | BIT6, 0));
   MmioWrite32 (AUD_CRU_GATE_CON19, AUD_HIWORD (BIT1, 0));
 
-  if (!Rock4dAudioSetMclk ()) {
+  if (!Rk3576Sai1SetMclk ()) {
     return;
   }
 
@@ -306,5 +285,5 @@ Rock4dAnalogAudioInit (
   GpioPinSetFunction (4, GPIO_PIN_PB4, 11);
   GpioPinSetFunction (4, GPIO_PIN_PB5, 11);
 
-  DEBUG ((DEBUG_INFO, "Rock4dAudio: SAI1 and I2C3 pins set\n"));
+  DEBUG ((DEBUG_INFO, "Rk3576Sai1: SAI1 and I2C3 pins set\n"));
 }

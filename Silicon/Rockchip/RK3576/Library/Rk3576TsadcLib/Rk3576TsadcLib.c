@@ -247,8 +247,9 @@ STATIC CONST TSADC_TABLE_ROW  mCodeTable[] = {
  *
  * Note for channels 3 and 5: [D] gives sensor@3 the ddr trim and sensor@5 the
  * gpu trim, while the TRM ([R] Table 19-1) and [D]'s own thermal zones say
- * channel 3 is the GPU and 5 the DDR.  Only channels 0-2 are exposed to ACPI,
- * where the two agree.
+ * channel 3 is the GPU and 5 the DDR (the vendor 6.1 kernel's thermal zones
+ * say DDR on 3 and GPU on 5).  All six are exposed to ACPI; zones 3 and 5
+ * carry the vendor's names (Thermal.asl).
  */
 STATIC CONST UINT16  mTrimOtpOffset[RK3576_TSADC_CHANNEL_COUNT] = {
   0x64, 0x24, 0x26, 0x28, 0x2A, 0x2C

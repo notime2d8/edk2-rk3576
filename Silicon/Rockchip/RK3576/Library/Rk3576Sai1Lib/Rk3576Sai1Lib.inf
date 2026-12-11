@@ -1,0 +1,24 @@
+# SPDX-License-Identifier: BSD-2-Clause-Patent
+
+[Defines]
+  INF_VERSION    = 0x0001001A
+  BASE_NAME      = Rk3576Sai1Lib
+  FILE_GUID      = 0ec5ad92-b51a-4aa7-b439-d00026d9626b
+  MODULE_TYPE    = BASE
+  VERSION_STRING = 1.0
+  LIBRARY_CLASS  = Rk3576Sai1Lib
+
+[Sources]
+  Rk3576Sai1Lib.c
+
+[Packages]
+  MdePkg/MdePkg.dec
+  Silicon/Rockchip/RockchipPkg.dec
+  Silicon/Rockchip/RK3576/RK3576.dec
+
+[LibraryClasses]
+  BaseLib
+  DebugLib
+  GpioLib
+  IoLib
+  TimerLib
