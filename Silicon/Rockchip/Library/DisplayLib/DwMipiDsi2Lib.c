@@ -22,6 +22,7 @@
 #include <Uefi/UefiBaseType.h>
 #include <Library/UefiLib.h>
 #include <Library/UefiBootServicesTableLib.h>
+#include <Library/UefiRuntimeServicesTableLib.h>
 #include <Library/DebugLib.h>
 #include <Library/IoLib.h>
 #include <Library/TimerLib.h>
@@ -290,6 +291,7 @@ struct dw_mipi_dsi2 {
 	UINT32 Signature;
 	ROCKCHIP_CONNECTOR_PROTOCOL connector;
 	UINT32 output_if;
+	u32 last_rx_hdr;	/* CRI_RX_HDR of the last read, for the panel ID read */
 	UINTN base;
 	UINTN grf;
 	int id;
@@ -434,6 +436,117 @@ static int rockchip_panel_send_dsi_cmds(struct mipi_dsi_device *dsi,
 	return 0;
 }
 
+/*
+ * Panel ID read (ROCKCHIP_DSI_PANEL_PROTOCOL.ReadPanelId).
+ *
+ * PanelIdRecord {3c1f6b2e-8d4a-4e57-9a1c-6f2d0b7e5a91}, volatile, boot
+ * services and runtime access: PANEL_ID_ENTRY_COUNT entries of
+ * PANEL_ID_ENTRY, one per read, in the order below.  Status 0 = read done
+ * (RxHdr is the packet header the panel sent back: its low 6 bits are the
+ * data type, 0x02 an acknowledge-and-error report), otherwise the negative
+ * error code of the transfer (a timeout leaves the panel start going on).
+ */
+#define PANEL_ID_ENTRY_COUNT  7
+
+#pragma pack(1)
+typedef struct {
+	UINT8  Cmd;
+	UINT8  Generic;    /* 1: generic read, 0: DCS read */
+	INT16  Status;
+	UINT32 RxHdr;
+	UINT8  Data[8];
+} PANEL_ID_ENTRY;
+#pragma pack()
+
+STATIC EFI_GUID        mPanelIdGuid = { 0x3c1f6b2e, 0x8d4a, 0x4e57, { 0x9a, 0x1c, 0x6f, 0x2d, 0x0b, 0x7e, 0x5a, 0x91 } };
+STATIC PANEL_ID_ENTRY  mPanelId[PANEL_ID_ENTRY_COUNT];
+STATIC VOID            *mPanelIdRegistration;
+
+STATIC
+EFI_STATUS
+PanelIdPublish (
+	VOID
+	)
+{
+	return gRT->SetVariable (L"PanelIdRecord", &mPanelIdGuid,
+				 EFI_VARIABLE_BOOTSERVICE_ACCESS | EFI_VARIABLE_RUNTIME_ACCESS,
+				 sizeof (mPanelId), mPanelId);
+}
+
+STATIC
+VOID
+EFIAPI
+PanelIdPublishLater (
+	IN EFI_EVENT  Event,
+	IN VOID       *Context
+	)
+{
+	if (!EFI_ERROR (PanelIdPublish ()))
+		gBS->CloseEvent (Event);
+}
+
+static void dw_mipi_dsi2_read_one_id(struct dw_mipi_dsi2 *dsi2,
+				     PANEL_ID_ENTRY *e, u8 cmd, bool generic,
+				     size_t len)
+{
+	struct mipi_dsi_device *dsi = dsi2->device;
+	ssize_t ret;
+
+	e->Cmd = cmd;
+	e->Generic = generic;
+
+	dsi2->last_rx_hdr = 0;
+	ret = mipi_dsi_set_maximum_return_packet_size(dsi, len);
+	if (ret >= 0) {
+		if (generic)
+			ret = mipi_dsi_generic_read(dsi, &cmd, 1, e->Data, len);
+		else
+			ret = mipi_dsi_dcs_read(dsi, cmd, e->Data, len);
+	}
+
+	e->Status = ret < 0 ? (INT16)ret : 0;
+	e->RxHdr = ret < 0 ? 0 : dsi2->last_rx_hdr;
+
+	DEBUG ((DEBUG_WARN, "DSI panel ID: %a 0x%02x -> status %d hdr 0x%08x data %02x %02x %02x %02x %02x %02x %02x %02x\n",
+		generic ? "gen" : "dcs", cmd, e->Status, e->RxHdr,
+		e->Data[0], e->Data[1], e->Data[2], e->Data[3],
+		e->Data[4], e->Data[5], e->Data[6], e->Data[7]));
+}
+
+static void dw_mipi_dsi2_read_panel_id(struct dw_mipi_dsi2 *dsi2)
+{
+	STATIC CONST u8 Unlock[] = { 0xB0, 0x04 };
+	STATIC CONST u8 Lock[] = { 0xB0, 0x03 };
+	EFI_EVENT Event;
+
+	ZeroMem (mPanelId, sizeof (mPanelId));
+
+	dw_mipi_dsi2_read_one_id(dsi2, &mPanelId[0], 0x0A, false, 1); /* power mode */
+	dw_mipi_dsi2_read_one_id(dsi2, &mPanelId[1], 0xDA, false, 1); /* ID1 */
+	dw_mipi_dsi2_read_one_id(dsi2, &mPanelId[2], 0xDB, false, 1); /* ID2 */
+	dw_mipi_dsi2_read_one_id(dsi2, &mPanelId[3], 0xDC, false, 1); /* ID3 */
+	dw_mipi_dsi2_read_one_id(dsi2, &mPanelId[4], 0x04, false, 3); /* display ID */
+
+	/* Synaptics/Renesas manufacturer access: device code in 0xBF. */
+	if (mipi_dsi_generic_write(dsi2->device, Unlock, sizeof (Unlock)) >= 0) {
+		dw_mipi_dsi2_read_one_id(dsi2, &mPanelId[5], 0xBF, true, 8);
+		dw_mipi_dsi2_read_one_id(dsi2, &mPanelId[6], 0xBF, false, 8);
+		mipi_dsi_generic_write(dsi2->device, Lock, sizeof (Lock));
+	} else {
+		mPanelId[5].Cmd = 0xB0;
+		mPanelId[5].Status = -1;
+	}
+
+	if (EFI_ERROR (PanelIdPublish ())) {
+		/* Variable services not up yet: publish once they are. */
+		Event = EfiCreateProtocolNotifyEvent (&gEfiVariableWriteArchProtocolGuid,
+						      TPL_CALLBACK, PanelIdPublishLater,
+						      NULL, &mPanelIdRegistration);
+		if (Event == NULL)
+			DEBUG ((DEBUG_WARN, "DSI panel ID: cannot publish PanelIdRecord\n"));
+	}
+}
+
 static int rockchip_panel_init(struct dw_mipi_dsi2 *dsi2)
 {
 	ROCKCHIP_DSI_PANEL_PROTOCOL *Panel = dsi2->RockchipDsiPanel;
@@ -462,6 +575,9 @@ static int rockchip_panel_init(struct dw_mipi_dsi2 *dsi2)
 		if (ret)
 			printf("failed to send on cmds: %d\n", ret);
 	}
+
+	if (Panel->ReadPanelId)
+		dw_mipi_dsi2_read_panel_id(dsi2);
 
 	return 0;
 
@@ -597,6 +713,7 @@ static int dw_mipi_dsi2_read_from_fifo(struct dw_mipi_dsi2 *dsi2,
 	}
 
 	val = dsi_read(dsi2, DSI2_CRI_RX_HDR);
+	dsi2->last_rx_hdr = val;
 	data_type = val & 0x3f;
 
 	if (mipi_dsi_packet_format_is_short(data_type)) {
@@ -617,6 +734,20 @@ static int dw_mipi_dsi2_read_from_fifo(struct dw_mipi_dsi2 *dsi2,
 	return 0;
 }
 
+/*
+ * The initial deskew calibration is sent after phy_power_on; then the
+ * clock type can be the panel's (vendor kernel, dw_mipi_dsi2_clk_management,
+ * called from enable and from every transfer).  A panel without
+ * MIPI_DSI_CLOCK_NON_CONTINUOUS gets a continuous clock, which leaves out
+ * the clock lane's LP/HS transitions on every line.
+ */
+static void dw_mipi_dsi2_clk_management(struct dw_mipi_dsi2 *dsi2)
+{
+	dsi_update_bits(dsi2, DSI2_PHY_CLK_CFG, NON_CONTINUOUS_CLK,
+			(dsi2->mode_flags & MIPI_DSI_CLOCK_NON_CONTINUOUS) ?
+			NON_CONTINUOUS_CLK : 0);
+}
+
 static ssize_t dw_mipi_dsi2_transfer(struct dw_mipi_dsi2 *dsi2,
 				    const struct mipi_dsi_msg *msg)
 {
@@ -625,6 +756,7 @@ static ssize_t dw_mipi_dsi2_transfer(struct dw_mipi_dsi2 *dsi2,
 	int val;
 	u32 mode;
 
+	dw_mipi_dsi2_clk_management(dsi2);
 	dsi_update_bits(dsi2, DSI2_DSI_VID_TX_CFG, LPDT_DISPLAY_CMD_EN,
 			msg->flags & MIPI_DSI_MSG_USE_LPM ?
 			LPDT_DISPLAY_CMD_EN : 0);
@@ -836,6 +968,7 @@ static void dw_mipi_dsi2_enable(struct dw_mipi_dsi2 *dsi2)
 	u32 mode;
 	int ret;
 
+	dw_mipi_dsi2_clk_management(dsi2);
 	dw_mipi_dsi2_ipi_set(dsi2);
 
 	if (dsi2->auto_calc_mode) {
@@ -1156,8 +1289,14 @@ static void dw_mipi_dsi2_phy_clk_mode_cfg(struct dw_mipi_dsi2 *dsi2)
 	u32 esc_clk_div;
 	u32 val = 0;
 
-	if (dsi2->mode_flags & MIPI_DSI_CLOCK_NON_CONTINUOUS)
-		val |= NON_CONTINUOUS_CLK;
+	/*
+	 * clk_type should be NON_CONTINUOUS_CLK before the initial deskew
+	 * calibration is sent (the vendor kernel's dw-mipi-dsi2-rockchip.c);
+	 * dw_mipi_dsi2_clk_management() sets the panel's own type afterwards.
+	 * Setting a continuous clock here, as this port did, left the RG Vita
+	 * Pro's panel blank.
+	 */
+	val |= NON_CONTINUOUS_CLK;
 
 	/* The Escape clock ranges from 1MHz to 20MHz. */
 	esc_clk_div = DIV_ROUND_UP(sys_clk, 20 * 2);
