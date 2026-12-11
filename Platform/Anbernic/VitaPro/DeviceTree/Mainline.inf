@@ -1,0 +1,15 @@
+# SPDX-License-Identifier: BSD-2-Clause-Patent
+
+[Defines]
+  INF_VERSION  = 0x0001001A
+  BASE_NAME    = DeviceTree-Mainline
+  FILE_GUID    = 75905180-b33f-4c76-8315-bda5d650918c
+  MODULE_TYPE  = USER_DEFINED
+  VERSION_STRING = 1.0
+
+[Sources]
+  devicetree/mainline/rk3576-anbernic-rg-vita-pro-uefi.dts
+
+[Packages]
+  MdePkg/MdePkg.dec
+  Silicon/Rockchip/RockchipPkg.dec

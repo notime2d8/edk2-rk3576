@@ -1,0 +1,12 @@
+// SPDX-License-Identifier: (GPL-2.0+ OR MIT)
+#include "rk3576-anbernic-rg-vita-pro.dts"
+
+/* Keep the boot card powered while Linux takes ownership of its regulator. */
+&vcc3v3_sd_s0 {
+	regulator-boot-on;
+};
+
+/* Keep the onboard eMMC out of the SD-only UEFI configuration. */
+&sdhci {
+	status = "disabled";
+};

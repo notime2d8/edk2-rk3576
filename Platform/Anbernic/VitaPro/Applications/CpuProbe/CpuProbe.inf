@@ -1,0 +1,35 @@
+# SPDX-License-Identifier: BSD-2-Clause-Patent
+
+[Defines]
+  INF_VERSION = 0x00010019
+  BASE_NAME   = VitaCpuProbe
+  FILE_GUID   = 94128f41-12d6-451c-a81f-090e3a98b57f
+  MODULE_TYPE = UEFI_APPLICATION
+  ENTRY_POINT = UefiMain
+
+[Sources]
+  CpuProbe.c
+
+[Packages]
+  ArmPkg/ArmPkg.dec
+  MdePkg/MdePkg.dec
+  Silicon/Rockchip/RockchipPkg.dec
+  Silicon/Rockchip/RK3576/RK3576.dec
+
+[LibraryClasses]
+  BaseLib
+  MemoryAllocationLib
+  PcdLib
+  UefiApplicationEntryPoint
+  UefiBootServicesTableLib
+  UefiLib
+
+[Protocols]
+  gArmScmiClock2ProtocolGuid
+  gEfiI2cMasterProtocolGuid
+  gEfiSmbiosProtocolGuid
+  gRockchipI2cMasterProtocolGuid
+
+[FixedPcd]
+  gRK3576TokenSpaceGuid.PcdRk806I2cAddress
+  gRK3576TokenSpaceGuid.PcdRk806I2cBus
