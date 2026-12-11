@@ -206,8 +206,9 @@ LcdGraphicsBlt (
 
 /**
   Address in the framebuffer of the pixel that is (X, Y) on the rotated
-  screen.  The framebuffer is the panel's native scan, NativeWidth wide; the
-  mode the GOP reports has the two dimensions swapped.
+  screen, counted in native pixels.  The framebuffer is the panel's native
+  scan, NativeWidth wide; the mode the GOP reports has the two dimensions
+  swapped, and divided by the scale.
 
   90:  the rotated picture's top edge is the panel's right edge.
   270: the rotated picture's top edge is the panel's left edge.
@@ -218,13 +219,35 @@ typedef struct {
   UINT32     *FrameBuffer;
   UINTN      NativeWidth;
   UINTN      NativeHeight;
+  UINTN      Scale;
   BOOLEAN    Is270;
 } LCD_ROTATION;
 
-#define LcdRotatedPixel(This, X, Y)                                              \
+#define LcdRotatedPixel(X, Y)                                                    \
   (Rot.Is270 ?                                                                   \
    Rot.FrameBuffer + (Y) + (Rot.NativeHeight - 1 - (X)) * Rot.NativeWidth :      \
    Rot.FrameBuffer + (Rot.NativeWidth - 1 - (Y)) + (X) * Rot.NativeWidth)
+
+/**
+  Draw GOP pixel (X, Y): one native pixel, or a Scale x Scale block.
+**/
+#define LcdRotatedPut(X, Y, Value)                                               \
+  do {                                                                           \
+    UINT32  PutValue_ = (Value);                                                 \
+    UINTN   PutI_;                                                               \
+    UINTN   PutJ_;                                                               \
+    for (PutJ_ = 0; PutJ_ < Rot.Scale; PutJ_++) {                                \
+      for (PutI_ = 0; PutI_ < Rot.Scale; PutI_++) {                              \
+        *LcdRotatedPixel ((X) * Rot.Scale + PutI_, (Y) * Rot.Scale + PutJ_) =    \
+          PutValue_;                                                             \
+      }                                                                          \
+    }                                                                            \
+  } while (FALSE)
+
+/**
+  Read GOP pixel (X, Y): the top-left native pixel of its block.
+**/
+#define LcdRotatedGet(X, Y)  (*LcdRotatedPixel ((X) * Rot.Scale, (Y) * Rot.Scale))
 
 EFI_STATUS
 EFIAPI
@@ -241,19 +264,20 @@ LcdGraphicsBltRotated (
   IN UINTN                              Delta       OPTIONAL
   )
 {
-  EFI_STATUS  Status;
+  EFI_STATUS    Status;
   LCD_ROTATION  Rot;
-  UINTN       WidthInBytes;
-  UINT32      *SourceBuffer;
-  UINT32      *DestinationBuffer;
-  UINTN       Y;
-  UINTN       X;
+  UINTN         WidthInBytes;
+  UINT32        *SourceBuffer;
+  UINT32        *DestinationBuffer;
+  UINTN         Y;
+  UINTN         X;
 
   WidthInBytes = Width * RK_BYTES_PER_PIXEL;
 
+  Rot.Scale        = LcdGraphicsEffectiveScale ();
   Rot.FrameBuffer  = (UINT32 *)This->Mode->FrameBufferBase;
-  Rot.NativeWidth  = This->Mode->Info->VerticalResolution;
-  Rot.NativeHeight = This->Mode->Info->HorizontalResolution;
+  Rot.NativeWidth  = This->Mode->Info->VerticalResolution * Rot.Scale;
+  Rot.NativeHeight = This->Mode->Info->HorizontalResolution * Rot.Scale;
   Rot.Is270        = (LcdGraphicsEffectiveRotation () == 270);
 
   Status = LcdGraphicsBltCheckParameters (
@@ -278,9 +302,7 @@ LcdGraphicsBltRotated (
 
       for (Y = 0; Y < Height; Y++) {
         for (X = 0; X < Width; X++) {
-          DestinationBuffer = LcdRotatedPixel (This, DestinationX + X, DestinationY + Y);
-
-          *DestinationBuffer = *SourceBuffer;
+          LcdRotatedPut (DestinationX + X, DestinationY + Y, *SourceBuffer);
         }
       }
 
@@ -293,13 +315,11 @@ LcdGraphicsBltRotated (
 
       for (Y = 0; Y < Height; Y++) {
         for (X = 0; X < Width; X++) {
-          SourceBuffer = LcdRotatedPixel (This, SourceX + X, SourceY + Y);
-
           DestinationBuffer = (UINT32 *)((UINTN)BltBuffer +
                                          (DestinationY + Y) * Delta +
                                          (DestinationX + X) * RK_BYTES_PER_PIXEL);
 
-          *DestinationBuffer = *SourceBuffer;
+          *DestinationBuffer = LcdRotatedGet (SourceX + X, SourceY + Y);
         }
       }
 
@@ -316,9 +336,7 @@ LcdGraphicsBltRotated (
                                     (SourceY + Y) * Delta +
                                     (SourceX + X) * RK_BYTES_PER_PIXEL);
 
-          DestinationBuffer = LcdRotatedPixel (This, DestinationX + X, DestinationY + Y);
-
-          *DestinationBuffer = *SourceBuffer;
+          LcdRotatedPut (DestinationX + X, DestinationY + Y, *SourceBuffer);
         }
       }
 
@@ -328,21 +346,13 @@ LcdGraphicsBltRotated (
       if (SourceY < DestinationY) {
         for (Y = Height; Y-- > 0;) {
           for (X = 0; X < Width; X++) {
-            SourceBuffer = LcdRotatedPixel (This, SourceX + X, SourceY + Y);
-
-            DestinationBuffer = LcdRotatedPixel (This, DestinationX + X, DestinationY + Y);
-
-            *DestinationBuffer = *SourceBuffer;
+            LcdRotatedPut (DestinationX + X, DestinationY + Y, LcdRotatedGet (SourceX + X, SourceY + Y));
           }
         }
       } else {
         for (Y = 0; Y < Height; Y++) {
           for (X = 0; X < Width; X++) {
-            SourceBuffer = LcdRotatedPixel (This, SourceX + X, SourceY + Y);
-
-            DestinationBuffer = LcdRotatedPixel (This, DestinationX + X, DestinationY + Y);
-
-            *DestinationBuffer = *SourceBuffer;
+            LcdRotatedPut (DestinationX + X, DestinationY + Y, LcdRotatedGet (SourceX + X, SourceY + Y));
           }
         }
       }

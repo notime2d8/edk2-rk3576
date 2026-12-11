@@ -100,6 +100,15 @@ LcdGraphicsEffectiveRotation (
   VOID
   );
 
+/**
+  How many native pixels each side of a GOP pixel covers right now: 1, or 2
+  for setup's "Firmware Text Size" = Large on a rotated DSI panel.
+**/
+UINT8
+LcdGraphicsEffectiveScale (
+  VOID
+  );
+
 EFI_STATUS
 EFIAPI
 LcdGraphicsBltRotated (
