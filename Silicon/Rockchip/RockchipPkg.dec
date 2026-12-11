@@ -19,6 +19,8 @@
   devicetree/mainline/upstream/src/arm64/rockchip
 
 [Protocols]
+  gRockchipUsbCParkProtocolGuid = { 0x09fab5f3, 0xbcb9, 0x4359, { 0xb2, 0x4e, 0x81, 0x30, 0xf9, 0xc7, 0x71, 0x06 } }
+  gRockchipChargeScreenProtocolGuid = { 0x8e7c55a1, 0x2f6d, 0x4c3b, { 0xa0, 0x94, 0x5d, 0x13, 0xe2, 0x7b, 0x60, 0x4f } }
   gUniNorFlashProtocolGuid = { 0x86F305EA, 0xDFAC, 0x4A6B, { 0x92, 0x77, 0x47, 0x31, 0x2E, 0xCE, 0x42, 0xA } }
   gRockchipI2cDemoProtocolGuid = { 0x71954bda, 0x60d3, 0x4ef8, { 0x8e, 0x3c, 0x0e, 0x33, 0x9f, 0x3b, 0xc2, 0x2b } }
   gRk860xRegulatorProtocolGuid = { 0xb9ef9018, 0x2096, 0x4bf5, { 0x94, 0xb2, 0x70, 0x32, 0xb9, 0xa9, 0xa4, 0x29 } }
@@ -115,6 +117,12 @@
   # its 32 kHz LPO from the RTC's CLKOUT: the register is battery-backed, so
   # an OS that turned it off would otherwise leave WiFi and Bluetooth dead.
   gRockchipTokenSpaceGuid.PcdRtc8563ClkoutEnable|FALSE|BOOLEAN|0x02000010
+  # TRUE: the board is known to carry the chip at PcdRtc8563Bus/Address and
+  # nothing else can be there.  Registers that are not a valid time (with VL
+  # clear) then no longer rule the chip out: it is kept, and the next
+  # SetTime() rewrites it.  FALSE keeps the cautious check for a board where
+  # the chip is optional.
+  gRockchipTokenSpaceGuid.PcdRtc8563Present|FALSE|BOOLEAN|0x02000011
 
   gRockchipTokenSpaceGuid.PcdRkSdmmcBaseAddress|0x0|UINT32|0x40000030
   gRockchipTokenSpaceGuid.PcdRkSdmmcCardDetectBroken|FALSE|BOOLEAN|0x40000031
@@ -251,6 +259,10 @@
   gRK3588TokenSpaceGuid.PcdDisplayForceOutputDefault|FALSE|BOOLEAN|0x00010805
   gRK3588TokenSpaceGuid.PcdDisplayDuplicateOutputDefault|FALSE|BOOLEAN|0x00010806
   gRK3588TokenSpaceGuid.PcdDisplayRotationDefault|0|UINT16|0x00010807
+  gRK3588TokenSpaceGuid.PcdRotateNativeBootLogo|FALSE|BOOLEAN|0x0001080B
+  gRK3588TokenSpaceGuid.PcdHdmiRequireLiveHpd|FALSE|BOOLEAN|0x0001080C
+  # Setup "Firmware Text Size" default: 1 normal, 2 large (each pixel drawn 2x2 on a rotated DSI panel)
+  gRK3588TokenSpaceGuid.PcdDisplayScaleDefault|1|UINT8|0x0001080D
   gRK3588TokenSpaceGuid.PcdHdmiSignalingModeDefault|0|UINT8|0x00010808
 
   #
@@ -261,6 +273,17 @@
   # FALSE by default: it has not run on hardware.
   #
   gRK3588TokenSpaceGuid.PcdHdmiAudioPreset|FALSE|BOOLEAN|0x00010809
+
+  #
+  # DisplayPort audio preset (RK3576, DwHdmiQpAudio.c, needs
+  # PcdHdmiAudioPreset): at ExitBootServices, also clock the SPDIF
+  # transmitter spdif_tx3, the DisplayPort controller's audio input, from
+  # the 12.288 MHz the HDMI preset sets.  The spdif_tx3 ACPI device (RK3576
+  # Spdif.asl) is in the DSDT only when this is TRUE, and reports itself
+  # present only on a boot that powered the DisplayPort controller.
+  # FALSE by default: it has not run on hardware.
+  #
+  gRK3588TokenSpaceGuid.PcdDpAudioPreset|FALSE|BOOLEAN|0x0001080E
 
   #
   # Where ScreenshotDxe saves (setup "Save Screenshots To"): 0 a USB stick,
@@ -301,6 +324,7 @@
   gRK3588TokenSpaceGuid.PcdDisplayRotation|0|UINT16|0x00000807
   gRK3588TokenSpaceGuid.PcdHdmiSignalingMode|0|UINT8|0x00000808
   gRK3588TokenSpaceGuid.PcdScreenshotTarget|0|UINT8|0x0000080A
+  gRK3588TokenSpaceGuid.PcdDisplayScale|1|UINT8|0x0000080D
   # Setup "Network Time Sync": the variable NetworkTimeSync (RK3576Dxe formset)
   gRockchipTokenSpaceGuid.PcdNetworkTimeSync|1|UINT8|0x05000011
   # Setup "Default Boot Entry": the variable DefaultBootOs (RK3576Dxe formset)

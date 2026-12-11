@@ -22,9 +22,7 @@
 /**
   Start one PWM v4 channel in continuous mode.
 
-  Only controller 2 (PWM2, the eight-channel block at 0x2ADE0000) is
-  implemented.  The other controllers have their own clock gates, and nothing
-  on the supported boards uses them yet.
+  PWM1 and PWM2 are supported.
 
   @param[in] Controller  PWM controller number, as in the device tree node name
                          (pwm2_8ch_3 is controller 2, channel 3).

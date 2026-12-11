@@ -192,6 +192,8 @@
   SerialPortLib|Silicon/Rockchip/Library/Dw8250SerialPortLib/Dw8250SerialPortLib.inf
 
 [LibraryClasses.common]
+  Rk3576Sai1Lib|Silicon/Rockchip/RK3576/Library/Rk3576Sai1Lib/Rk3576Sai1Lib.inf
+
   # Custom reset handler
   ResetSystemLib|Silicon/Rockchip/RK3576/Library/ResetSystemLib/ResetSystemLib.inf
 
@@ -232,6 +234,7 @@
   OtpLib|Silicon/Rockchip/RK3576/Library/OtpLib/OtpLib.inf
   GpioLib|Silicon/Rockchip/RK3576/Library/GpioLib/GpioLib.inf
   Rk3576PwmLib|Silicon/Rockchip/RK3576/Library/Rk3576PwmLib/Rk3576PwmLib.inf
+  Rk3576UsbDpPhyLib|Silicon/Rockchip/RK3576/Library/Rk3576UsbDpPhyLib/Rk3576UsbDpPhyLib.inf
   Rk3576TsadcLib|Silicon/Rockchip/RK3576/Library/Rk3576TsadcLib/Rk3576TsadcLib.inf
   Rk3576Fusb302Lib|Silicon/Rockchip/RK3576/Library/Rk3576Fusb302Lib/Rk3576Fusb302Lib.inf
 
@@ -515,6 +518,9 @@
   # Shown only where a board sets PcdUsbcDpSupported (docs/usbc-dp.md).
   #
   gRK3576TokenSpaceGuid.PcdUsbcDpDefault|0
+  # USB-C SuperSpeed either way up (setup option, backs PcdUsbcSsFlip
+  # below): off.  Shown only where a board sets PcdUsbcSsFlipSupported.
+  gRK3576TokenSpaceGuid.PcdUsbcSsFlipDefault|0
   # SDIO Wi-Fi for an ACPI OS (setup option, backs PcdAcpiSdioWifi below):
   # off.  Shown only where a board sets PcdAcpiSdioWifiSupported.
   #
@@ -534,6 +540,16 @@
   gRK3576TokenSpaceGuid.PcdHwWatchdogDefault|0
   gRK3576TokenSpaceGuid.PcdAcpiPwrKeyDefault|0
   gRK3576TokenSpaceGuid.PcdAcpiLedsDefault|0
+  #
+  # Off-mode charge screen (setup option, backs PcdChargeScreen below):
+  # shown and on only where a board sets PcdChargeScreenSupported and
+  # PcdChargeScreenDefault.  See RK3576.dec.
+  #
+  gRK3576TokenSpaceGuid.PcdChargeScreenDefault|0
+  #
+  # SD card UHS-I test mode (setup option, backs PcdSdUhs below): off.
+  #
+  gRK3576TokenSpaceGuid.PcdSdUhsDefault|0
   #
   # The SARADC and its keys for an ACPI OS (setup option, backs
   # PcdAcpiSaradc below): off unless a board that has the SSDT says
@@ -580,6 +596,7 @@
   gRK3588TokenSpaceGuid.PcdDisplayForceOutputDefault|TRUE
   gRK3588TokenSpaceGuid.PcdDisplayDuplicateOutputDefault|FALSE
   gRK3588TokenSpaceGuid.PcdDisplayRotationDefault|0
+  gRK3588TokenSpaceGuid.PcdDisplayScaleDefault|1
   gRK3588TokenSpaceGuid.PcdHdmiSignalingModeDefault|$(HDMI_SIGNALING_MODE_AUTO)
   # a USB stick, then an SD card, then internal storage (SCREENSHOT_TARGET_ANY)
   gRK3588TokenSpaceGuid.PcdScreenshotTargetDefault|0
@@ -651,6 +668,7 @@
   # USB-C DisplayPort Alt Mode
   #
   gRK3576TokenSpaceGuid.PcdUsbcDp|L"UsbcDp"|gRK3576DxeFormSetGuid|0x0|gRK3576TokenSpaceGuid.PcdUsbcDpDefault
+  gRK3576TokenSpaceGuid.PcdUsbcSsFlip|L"UsbcSsFlip"|gRK3576DxeFormSetGuid|0x0|gRK3576TokenSpaceGuid.PcdUsbcSsFlipDefault
   # SDIO Wi-Fi
   #
   gRK3576TokenSpaceGuid.PcdAcpiSdioWifi|L"AcpiSdioWifi"|gRK3576DxeFormSetGuid|0x0|gRK3576TokenSpaceGuid.PcdAcpiSdioWifiDefault
@@ -665,6 +683,8 @@
   gRK3576TokenSpaceGuid.PcdHwWatchdog|L"HwWatchdog"|gRK3576DxeFormSetGuid|0x0|gRK3576TokenSpaceGuid.PcdHwWatchdogDefault
   gRK3576TokenSpaceGuid.PcdAcpiPwrKey|L"AcpiPwrKey"|gRK3576DxeFormSetGuid|0x0|gRK3576TokenSpaceGuid.PcdAcpiPwrKeyDefault
   gRK3576TokenSpaceGuid.PcdAcpiLeds|L"AcpiLeds"|gRK3576DxeFormSetGuid|0x0|gRK3576TokenSpaceGuid.PcdAcpiLedsDefault
+  gRK3576TokenSpaceGuid.PcdChargeScreen|L"ChargeScreen"|gRK3576DxeFormSetGuid|0x0|gRK3576TokenSpaceGuid.PcdChargeScreenDefault
+  gRK3576TokenSpaceGuid.PcdSdUhs|L"SdUhs"|gRK3576DxeFormSetGuid|0x0|gRK3576TokenSpaceGuid.PcdSdUhsDefault
   gRK3576TokenSpaceGuid.PcdAcpiSaradc|L"AcpiSaradc"|gRK3576DxeFormSetGuid|0x0|gRK3576TokenSpaceGuid.PcdAcpiSaradcDefault
   gRK3576TokenSpaceGuid.PcdFdtCompatMode|L"FdtCompatMode"|gRK3576DxeFormSetGuid|0x0|gRK3576TokenSpaceGuid.PcdFdtCompatModeDefault
   gRK3576TokenSpaceGuid.PcdFdtForceGop|L"FdtForceGop"|gRK3576DxeFormSetGuid|0x0|gRK3576TokenSpaceGuid.PcdFdtForceGopDefault
@@ -691,6 +711,7 @@
   gRK3588TokenSpaceGuid.PcdDisplayForceOutput|L"DisplayForceOutput"|gRK3576DxeFormSetGuid|0x0|TRUE
   gRK3588TokenSpaceGuid.PcdDisplayDuplicateOutput|L"DisplayDuplicateOutput"|gRK3576DxeFormSetGuid|0x0|FALSE
   gRK3588TokenSpaceGuid.PcdDisplayRotation|L"DisplayRotation"|gRK3576DxeFormSetGuid|0x0|0
+  gRK3588TokenSpaceGuid.PcdDisplayScale|L"DisplayScale"|gRK3576DxeFormSetGuid|0x0|gRK3588TokenSpaceGuid.PcdDisplayScaleDefault
   gRK3588TokenSpaceGuid.PcdHdmiSignalingMode|L"HdmiSignalingMode"|gRK3576DxeFormSetGuid|0x0|0
   gRK3576TokenSpaceGuid.PcdDisplayBrightness|L"DisplayBrightness"|gRK3576DxeFormSetGuid|0x0|gRK3576TokenSpaceGuid.PcdDisplayBrightnessDefault
   gRK3588TokenSpaceGuid.PcdScreenshotTarget|L"ScreenshotTarget"|gRK3576DxeFormSetGuid|0x0|gRK3588TokenSpaceGuid.PcdScreenshotTargetDefault

@@ -17,6 +17,10 @@
 [Includes.common]
   Include
 
+[LibraryClasses]
+  Rk3576Sai1Lib|Include/Library/Rk3576Sai1Lib.h
+  Rk3576UsbDpPhyLib|Include/Library/Rk3576UsbDpPhyLib.h
+
 [Guids.common]
   gRK3576TokenSpaceGuid = { 0x7a3e1f2c, 0x9b4d, 0x4e8a, { 0xb1, 0xc5, 0x2f, 0x6d, 0x8e, 0x0a, 0x3c, 0x7b } }
   gRK3576DxeFormSetGuid = { 0x8b4f2e3d, 0xac5e, 0x4f9b, { 0xc2, 0xd6, 0x3e, 0x7e, 0x9f, 0x1b, 0x4d, 0x8c } }
@@ -90,6 +94,19 @@
   #
   gRK3576TokenSpaceGuid.PcdCpuMaxFreqSupported|FALSE|BOOLEAN|0x00010901
   gRK3576TokenSpaceGuid.PcdCpuMaxFreqDefault|0|UINT8|0x00010902
+  #
+  # CPU rail test builds (RK3576Dxe CpuMaxFreq.c, "CPU rail log"), off by
+  # default.  PcdCpuRailLog: at boot, read RK806 BUCK1 (vdd_cpu_big_s0) and
+  # BUCK3 (vdd_cpu_lit_s0) and record them with the requested and read-back
+  # cluster rates in the NV variable VitaCpuRailLog.  PcdCpuRailMinUv, when
+  # not 0: raise both rails to at least that voltage before the cluster
+  # clocks are set (CpuPerf.c then leaves the clocks to CpuMaxFreq.c).
+  # PcdCpuRailBuildTag goes into the record so a saved card tells which
+  # test build wrote it.
+  #
+  gRK3576TokenSpaceGuid.PcdCpuRailLog|FALSE|BOOLEAN|0x00010910
+  gRK3576TokenSpaceGuid.PcdCpuRailMinUv|0|UINT32|0x00010911
+  gRK3576TokenSpaceGuid.PcdCpuRailBuildTag|0|UINT8|0x00010912
   #
   # GPU rail report (RK3576Dxe GpuRail.c): read vdd_gpu_s0 (RK806 BUCK5 on
   # bus PcdRk806I2cBus) and the GPU's OTP bytes, log them with the
@@ -209,6 +226,49 @@
   gRK3576TokenSpaceGuid.PcdAcpiLedsSupported|FALSE|BOOLEAN|0x00010A02
   gRK3576TokenSpaceGuid.PcdAcpiLedsDefault|0|UINT8|0x00010A03
   #
+  # Off-mode charge screen (setup option PcdChargeScreen, default
+  # PcdChargeScreenDefault; shown only where PcdChargeScreenSupported is
+  # TRUE, a board whose library or drivers install
+  # gRockchipChargeScreenProtocolGuid: the Anbernic RG Vita Pro).  On, a
+  # start caused by a charger being plugged in shows the battery and
+  # charges, and the OS starts only when the power button is held.
+  #
+  gRK3576TokenSpaceGuid.PcdChargeScreenSupported|FALSE|BOOLEAN|0x00010A30
+  gRK3576TokenSpaceGuid.PcdChargeScreenDefault|0|UINT8|0x00010A31
+  #
+  # MIPI DSI pixel clock from VPLL (Vop2Dxe, Vop2IfConfig).  FALSE: CPLL
+  # divided by a whole number, rounded down in rate, as before (1000 MHz /
+  # 8 = 125 MHz for a 140 MHz panel).  TRUE: VPLL is programmed to a
+  # multiple of the panel's clock, as the vendor kernel does for the
+  # RG Vita Pro (DCLK_VP1_SRC from PLL_VPLL).
+  #
+  gRK3576TokenSpaceGuid.PcdVop2MipiDclkVpll|FALSE|BOOLEAN|0x00010A32
+  #
+  # The VOP2 video port a MIPI DSI panel is driven from.  0: VP0, as
+  # before.  1: VP1, as the vendor kernel has the RG Vita Pro's panel
+  # (dsi_in_vp1); VP1 is a one-pixel-per-clock port, VP0 is not.
+  #
+  gRK3576TokenSpaceGuid.PcdVop2MipiPort|0|UINT8|0x00010A33
+  #
+  # SD card UHS-I (SDR50/SDR104) for an ACPI OS (setup option PcdSdUhs,
+  # default PcdSdUhsDefault, off; shown only where PcdSdUhsSupported is
+  # TRUE).  It needs a board whose vqmmc is an RK806 PLDO the OS driver can
+  # set over I2C, and whose DSDT defines SDMMC_VQMMC_RK806_PLDO before
+  # including Sdhc.asl.  On, the firmware patches \_SB.SDUH to 1 and the
+  # SDHC _DSD offers 1.8 V signalling and names the regulator.
+  #
+  gRK3576TokenSpaceGuid.PcdSdUhsSupported|FALSE|BOOLEAN|0x00010A20
+  #
+  # Setup options a board fixes on: each bit set here makes RK3576Dxe store 1
+  # for that option on every boot, whatever the card's variable store holds,
+  # and keeps the option off the setup form.  BIT0 NPU, BIT1 video decoder,
+  # BIT2 USB-C DisplayPort, BIT3 USB-C SuperSpeed either way up, BIT4 power
+  # button, BIT5 SD card UHS-I, BIT6 ADC keys.  A bit only fixes the value:
+  # the board must still support the feature (its ...Supported PCD).
+  #
+  gRK3576TokenSpaceGuid.PcdSetupFixedOn|0|UINT32|0x00010A34
+  gRK3576TokenSpaceGuid.PcdSdUhsDefault|0|UINT8|0x00010A21
+  #
   # Analog audio preset: the board library sets up the SAI that carries its
   # codec (power domain, mclk, pins) and the DSDT publishes that SAI and the
   # codec for the woa-rk3576 audio drivers.  Only boards that implement it
@@ -269,6 +329,11 @@
   # The I2C bus number (I2cDxe's, as in PcdI2cSlaveBuses) of the same RK806,
   # for RK3576Dxe's CpuMaxFreq.c, which goes through I2cDxe's protocol.
   gRK3576TokenSpaceGuid.PcdRk806I2cBus|1|UINT8|0x00010707
+  # TRUE: Rk806I2cPowerOffDxe makes a restart an OS asks for through
+  # ResetSystem a PMIC restart (RST_FUN = 0, DEV_RST): every rail is cycled,
+  # so the boot medium, the DDR and the PCIe device start as on a cold boot.
+  # Variable writes the OS made that only DRAM holds do not survive it.
+  gRK3576TokenSpaceGuid.PcdRk806RestartOnReset|FALSE|BOOLEAN|0x00010708
 
   # TRUE: RK3576Dxe starts the TSADC sampling at boot and arms the hardware
   # thermal shutdown (PcdTsadcTshutEnable below; no interrupt, no reset
@@ -294,6 +359,11 @@
   # firmware does not power the port, or whose DRD0 is a plain USB-A port.
   gRK3576TokenSpaceGuid.PcdUsbCDeviceWaitMs|5000|UINT32|0x00010703
 
+  # The board enables USB-C VBUS only after DRD0 initializes and validates
+  # the attached sink again before turning on its SuperSpeed port.
+  gRK3576TokenSpaceGuid.PcdUsbCGuardedHandoff|FALSE|BOOLEAN|0x0001070C
+  gRK3576TokenSpaceGuid.PcdUsbCLateAttachTest|FALSE|BOOLEAN|0x0001070D
+
   # TRUE: mark the USB-A VBUS regulators of the device tree handed to the
   # OS always-on, also in a tree loaded from the boot partition.  For a
   # board whose mainline tree names them only in usb-a-connector nodes,
@@ -310,6 +380,16 @@
   # UsbTypeCDpAltModeEnter does the work: CM5-IO, TaishanPi 3M).
   gRK3576TokenSpaceGuid.PcdUsbcDpDefault|0|UINT8|0x0001070A
   gRK3576TokenSpaceGuid.PcdUsbcDpSupported|FALSE|BOOLEAN|0x0001070B
+
+  # "USB-C SuperSpeed either way up (test)" setup option (PcdUsbcSsFlip): 1
+  # lets the board's runtime USB-C service bring the USBDP PHY up again for
+  # the other plug orientation while the OS runs, before it powers a device
+  # found on the other CC pin (Rk3576UsbDpPhyLib).  Off by default: the
+  # lanes stay as set at boot and such a device runs at USB 2.0 speed.
+  # Shown only where PcdUsbcSsFlipSupported is TRUE (a board whose
+  # firmware keeps the Type-C controller at runtime: Vita Pro).
+  gRK3576TokenSpaceGuid.PcdUsbcSsFlipDefault|0|UINT8|0x0001070E
+  gRK3576TokenSpaceGuid.PcdUsbcSsFlipSupported|FALSE|BOOLEAN|0x0001070F
 
 [PcdsFixedAtBuild, PcdsPatchableInModule, PcdsDynamic, PcdsDynamicEx]
   # Runtime dynamic PCDs (set by RK3576Dxe at DXE phase from *Default FixedAtBuild values)
@@ -328,9 +408,12 @@
   gRK3576TokenSpaceGuid.PcdPin40Uart|0|UINT8|0x00000307
   gRK3576TokenSpaceGuid.PcdPin40RhProxy|0|UINT8|0x00000308
   gRK3576TokenSpaceGuid.PcdUsbcDp|0|UINT8|0x00000309
+  gRK3576TokenSpaceGuid.PcdUsbcSsFlip|0|UINT8|0x0000030A
   gRK3576TokenSpaceGuid.PcdHwWatchdog|0|UINT8|0x00000A00
   gRK3576TokenSpaceGuid.PcdAcpiPwrKey|0|UINT8|0x00000A01
   gRK3576TokenSpaceGuid.PcdAcpiLeds|0|UINT8|0x00000A02
+  gRK3576TokenSpaceGuid.PcdChargeScreen|0|UINT8|0x00000A30
+  gRK3576TokenSpaceGuid.PcdSdUhs|0|UINT8|0x00000A20
   gRK3576TokenSpaceGuid.PcdAcpiSaradc|0|UINT8|0x00000A10
   gRK3576TokenSpaceGuid.PcdDisplayBrightness|60|UINT8|0x00000400
   gRK3576TokenSpaceGuid.PcdFdtForceGop|0|UINT8|0x00000352
