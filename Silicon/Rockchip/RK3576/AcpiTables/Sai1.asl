@@ -27,9 +27,9 @@
  *
  *  Nothing in ACPI sets the clocks.  The board library does, when
  *  PcdAnalogAudioPreset is TRUE: PD_AUDIO on, mclk_sai1 = 12.288 MHz from
- *  clk_audio_frac_1, the SAI1 clocks and MCLK output ungated, the pins
+ *  clk_audio_frac_2, the SAI1 clocks and MCLK output ungated, the pins
  *  muxed.  _STA reports the device only if CRU_CLKSEL_CON46 holds what the
- *  board library writes there (mclk_sai1_src = clk_audio_frac_1, divide by
+ *  board library writes there (mclk_sai1_src = clk_audio_frac_2, divide by
  *  1, mclk_sai1 = mclk_sai1_src); its reset value selects the 24 MHz
  *  oscillator, so a boot on which the library found no exact 12.288 MHz
  *  publishes nothing.
@@ -56,7 +56,7 @@ Device (SAI1) {
       C046, 32
     }
 
-    If ((C046 & 0xFFF) == 0x200) {
+    If ((C046 & 0xFFF) == 0x300) {
       Return (0xF)
     }
     Return (0x0)

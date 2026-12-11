@@ -16,14 +16,16 @@
 //
 // Both identity-mapped, so the translation offsets are zero.
 //
-// The I/O entry used to read PCIE_IO_BUS_BASE, which is 0, so _CRS advertised
-// the I/O window at CPU 0x0. That is not PCIe I/O on this SoC, and below DRAM, which
-// starts at 0x40000000.  The mem32 entry used PCIE_MEM32_BUS_BASE, pinned to
-// segment 0, so PCI1 would have advertised PCI0's window.
+// The mem32 entry used PCIE_MEM32_BUS_BASE, pinned to segment 0, so PCI1
+// would have advertised PCI0's window.  That macro is deliberately left as
+// it is: Rk3576PciHostBridgeLib uses it for UEFI's own PCI enumeration,
+// which works today and boots the NVMe.  Only the ACPI view changes here.
 //
-// Those two macros are deliberately left as they are: Rk3576PciHostBridgeLib
-// uses them for UEFI's own PCI enumeration, which works today and boots the
-// NVMe.  Only the ACPI view of the windows changes here.
+// No I/O window is advertised.  The firmware programs two outbound iATU
+// regions, config for the device bus and mem32, so I/O port access has no
+// translation behind it.  The range rk3576.dtsi uses for I/O (0x20100000,
+// 1 MB) is also where the MCFG puts the device bus's config space
+// (PCIE_CFG_BASE + 1 MB), so a _CRS I/O window there overlapped it.
 //
 #define PCIE_ROOT_COMPLEX(Segment, LegacyIrq)                                  \
   Device (PCI ## Segment) {                                                    \
@@ -53,7 +55,6 @@
         WORDBUSNUMBER_BUF (00, ResourceProducer)                               \
         QWORDMEMORY_BUF (01, ResourceProducer)                                 \
         QWORDMEMORY_BUF (02, ResourceProducer)                                 \
-        QWORDIO_BUF (03, ResourceProducer)                                     \
       })                                                                       \
       WORD_SET (                                                               \
         00,                                                                    \
@@ -72,12 +73,6 @@
         PCIE_MEM64_BASE (Segment),                                             \
         PCIE_MEM64_SIZE,                                                       \
         0                                                                      \
-      )                                                                        \
-      QWORD_SET (                                                              \
-        03,                                                                    \
-        PCIE_IO_BASE (Segment),                                                \
-        PCIE_IO_SIZE,                                                          \
-        PCIE_IO_TRANSLATION (Segment)                                          \
       )                                                                        \
       Return (RBUF)                                                            \
     }                                                                          \

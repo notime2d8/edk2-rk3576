@@ -2,17 +2,23 @@
  *
  *  RK3576 TSADC thermal zones: temperature read-out and a critical trip.
  *
- *  Included inside Scope (\_SB).  Three zones, one per TSADC channel whose
- *  placement mainline and the TRM agree on (TRM V1.2 Table 19-1, rk3576.dtsi
- *  thermal-zones):
+ *  Included inside Scope (\_SB).  Six zones, one per TSADC channel (TRM
+ *  V1.2 Table 19-1, rk3576.dtsi thermal-zones):
  *
  *    TZ00  channel 0, near the chip centre (mainline package-thermal)
  *    TZ01  channel 1, big core cluster (Cortex-A72; bigcore-thermal)
  *    TZ02  channel 2, little core cluster (Cortex-A53; littlecore-thermal)
+ *    TZ03  channel 3, DDR (ddr-thermal; see below)
+ *    TZ04  channel 4, NPU (npu-thermal)
+ *    TZ05  channel 5, GPU (gpu-thermal; see below)
  *
- *  Channels 3-5 are left out: rk3576.dtsi gives sensor@3 the DDR trim cell
- *  and sensor@5 the GPU one, while its own thermal zones and the TRM say
- *  channel 3 is the GPU and channel 5 the DDR.
+ *  Channels 3 and 5: the vendor 6.1 kernel's rk3576.dtsi (what Android runs
+ *  on) has ddr-thermal on sensor 3 and gpu-thermal on sensor 5, matching
+ *  its trim cells; mainline's thermal zones and the TRM say channel 3 is
+ *  the GPU and channel 5 the DDR.  The vendor is right: on the RG Vita Pro
+ *  under Windows (December 9, 2026), two minutes of FurMark (GPU load, CPU
+ *  about 15%) raised channel 5 first and most, 31.7 F, against 28.2 F for
+ *  channel 3, 28.3 F for the little cores and 21.6 F for the NPU.
  *
  *  Trip points
  *  -----------
@@ -93,13 +99,19 @@ Name (TCRT, 3882)   // _CRT of every zone: 115.0 C (tenths of a kelvin, 2732 = 0
 Name (TSB0, 233150)
 Name (TSB1, 233150)
 Name (TSB2, 233150)
+Name (TSB3, 233150)
+Name (TSB4, 233150)
+Name (TSB5, 233150)
 
-// TSADC_DATA0..2 (TRM 19.4.2, rockchip_thermal.c TSADCV3_DATA)
-OperationRegion (TSAD, SystemMemory, 0x2AE7002C, 0x0C)
+// TSADC_DATA0..5 (TRM 19.4.2, rockchip_thermal.c TSADCV3_DATA)
+OperationRegion (TSAD, SystemMemory, 0x2AE7002C, 0x18)
 Field (TSAD, DWordAcc, NoLock, Preserve) {
   TSD0, 32,
   TSD1, 32,
   TSD2, 32,
+  TSD3, 32,
+  TSD4, 32,
+  TSD5, 32,
 }
 
 // Arg0: raw data word, Arg1: TSBn.  Returns tenths of a kelvin.
@@ -162,5 +174,47 @@ ThermalZone (TZ02) {
       Return (TBAD)
     }
     Return (TSCV (TSD2, TSB2))
+  }
+}
+
+ThermalZone (TZ03) {
+  Name (_STR, Unicode ("DDR (TSADC 3)"))
+  Name (_TZP, 50)
+  Method (_CRT, 0, NotSerialized) {
+    Return (TCRT)
+  }
+  Method (_TMP, 0, Serialized) {
+    If (TSEN == 0) {
+      Return (TBAD)
+    }
+    Return (TSCV (TSD3, TSB3))
+  }
+}
+
+ThermalZone (TZ04) {
+  Name (_STR, Unicode ("NPU (TSADC 4)"))
+  Name (_TZP, 50)
+  Method (_CRT, 0, NotSerialized) {
+    Return (TCRT)
+  }
+  Method (_TMP, 0, Serialized) {
+    If (TSEN == 0) {
+      Return (TBAD)
+    }
+    Return (TSCV (TSD4, TSB4))
+  }
+}
+
+ThermalZone (TZ05) {
+  Name (_STR, Unicode ("GPU (TSADC 5)"))
+  Name (_TZP, 50)
+  Method (_CRT, 0, NotSerialized) {
+    Return (TCRT)
+  }
+  Method (_TMP, 0, Serialized) {
+    If (TSEN == 0) {
+      Return (TBAD)
+    }
+    Return (TSCV (TSD5, TSB5))
   }
 }
