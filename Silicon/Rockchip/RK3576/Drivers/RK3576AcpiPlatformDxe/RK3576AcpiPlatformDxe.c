@@ -772,7 +772,9 @@ AcpiDsdtFixupThermal (
   EFI_STATUS  Status;
   UINTN       Index;
   INT32       TrimMc;
-  CHAR8       *BiasPath[] = { "\\_SB.TSB0", "\\_SB.TSB1", "\\_SB.TSB2" };
+  CHAR8       *BiasPath[] = {
+    "\\_SB.TSB0", "\\_SB.TSB1", "\\_SB.TSB2", "\\_SB.TSB3", "\\_SB.TSB4", "\\_SB.TSB5"
+  };
 
   if (!FixedPcdGetBool (PcdTsadcEnable)) {
     return;
@@ -1278,6 +1280,34 @@ NotifyLoadedImage (
   }
 }
 
+//
+// SD card UHS-I test mode (setup option PcdSdUhs): \_SB.SDUH selects the
+// SDHC _DSD that offers 1.8 V signalling and names the RK806 PLDO behind
+// vqmmc (Sdhc.asl). Only on a board that sets PcdSdUhsSupported; the DSDT
+// checksum is updated at ExitBootServices.
+//
+STATIC
+VOID
+AcpiPublishSdUhs (
+  VOID
+  )
+{
+  EFI_STATUS  Status;
+
+  if (!FixedPcdGetBool (PcdSdUhsSupported) || (mDsdtTable == NULL) ||
+      (PcdGet8 (PcdSdUhs) == 0))
+  {
+    return;
+  }
+
+  Status = AcpiUpdateSdtNameInteger (mDsdtTable, "SDUH", 1);
+  DEBUG ((
+    EFI_ERROR (Status) ? DEBUG_ERROR : DEBUG_INFO,
+    "AcpiPlatform: SD card UHS-I offered to the OS: %r\n",
+    Status
+    ));
+}
+
 STATIC
 VOID
 EFIAPI
@@ -1290,6 +1320,7 @@ NotifyReadyToBoot (
 
   AcpiPublishEdid ();
   AcpiPublishBacklight ();
+  AcpiPublishSdUhs ();
 
   EfiCreateProtocolNotifyEvent (
     &gEfiLoadedImageProtocolGuid,

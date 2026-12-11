@@ -200,24 +200,26 @@ InitializeDisplayVariables (
                            &Size,
                            &ConnectorsPriority
                            ) : EFI_NOT_FOUND;
+  // GOP only looks at the first ConnectorsCount slots. A saved order
+  // from a build with more outputs can leave an active connector outside
+  // that prefix, even though the connector is still in the saved variable.
   //
-  // A saved order from an older firmware lists only the connectors that
-  // firmware knew.  LcdGraphicsOutputDxe drops a connector the order does not
-  // name, so a board that gains one (the TaishanPi 3M's DSI screen) would
-  // never use it.  Seed again when the saved order misses a connector.
-  //
+  if (!EFI_ERROR (Status) && (Size != sizeof (ConnectorsPriority))) {
+    Status = EFI_BAD_BUFFER_SIZE;
+  }
+
   if (!EFI_ERROR (Status)) {
     for (Index = 0; Index < ConnectorsCount; Index++) {
       UINTN  Slot;
 
-      for (Slot = 0; Slot < ARRAY_SIZE (ConnectorsPriority.Order); Slot++) {
+      for (Slot = 0; Slot < ConnectorsCount; Slot++) {
         if (ConnectorsPriority.Order[Slot] == Connectors[Index]) {
           break;
         }
       }
 
-      if (Slot == ARRAY_SIZE (ConnectorsPriority.Order)) {
-        DEBUG ((DEBUG_INFO, "Display: saved connector order lacks 0x%x, seeding again\n", Connectors[Index]));
+      if (Slot == ConnectorsCount) {
+        DEBUG ((DEBUG_INFO, "Display: active connector 0x%x is missing from the saved priority slots, seeding again\n", Connectors[Index]));
         Status = EFI_NOT_FOUND;
         break;
       }
@@ -225,6 +227,7 @@ InitializeDisplayVariables (
   }
 
   if (EFI_ERROR (Status)) {
+    Size = sizeof (ConnectorsPriority);
     ZeroMem (&ConnectorsPriority, sizeof (ConnectorsPriority));
     CopyMem (&ConnectorsPriority.Order, Connectors, ConnectorsCount * sizeof (*Connectors));
 
@@ -277,6 +280,22 @@ InitializeDisplayVariables (
                            ) : EFI_NOT_FOUND;
   if (EFI_ERROR (Status)) {
     Status = PcdSet16S (PcdDisplayRotation, FixedPcdGet16 (PcdDisplayRotationDefault));
+    ASSERT_EFI_ERROR (Status);
+  }
+
+  //
+  // DisplayScale
+  //
+  Size   = sizeof (Var8);
+  Status = !Reset ? gRT->GetVariable (
+                           L"DisplayScale",
+                           &gRK3576DxeFormSetGuid,
+                           NULL,
+                           &Size,
+                           &Var8
+                           ) : EFI_NOT_FOUND;
+  if (EFI_ERROR (Status)) {
+    Status = PcdSet8S (PcdDisplayScale, FixedPcdGet8 (PcdDisplayScaleDefault));
     ASSERT_EFI_ERROR (Status);
   }
 

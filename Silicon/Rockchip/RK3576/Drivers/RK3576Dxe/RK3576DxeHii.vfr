@@ -94,6 +94,11 @@ formset
 
     efivarstore UINT8,
       attribute = EFI_VARIABLE_BOOTSERVICE_ACCESS | EFI_VARIABLE_RUNTIME_ACCESS | EFI_VARIABLE_NON_VOLATILE,
+      name  = DisplayScale,
+      guid  = RK3576DXE_FORMSET_GUID;
+
+    efivarstore UINT8,
+      attribute = EFI_VARIABLE_BOOTSERVICE_ACCESS | EFI_VARIABLE_RUNTIME_ACCESS | EFI_VARIABLE_NON_VOLATILE,
       name  = HdmiSignalingMode,
       guid  = RK3576DXE_FORMSET_GUID;
 
@@ -197,6 +202,11 @@ formset
       guid  = RK3576DXE_FORMSET_GUID;
 
     efivarstore UINT8,
+      attribute = EFI_VARIABLE_BOOTSERVICE_ACCESS,
+      name  = AcpiVdecShown,
+      guid  = RK3576DXE_FORMSET_GUID;
+
+    efivarstore UINT8,
       attribute = EFI_VARIABLE_BOOTSERVICE_ACCESS | EFI_VARIABLE_RUNTIME_ACCESS | EFI_VARIABLE_NON_VOLATILE,
       name  = AcpiSdioWifi,
       guid  = RK3576DXE_FORMSET_GUID;
@@ -214,6 +224,16 @@ formset
     efivarstore UINT8,
       attribute = EFI_VARIABLE_BOOTSERVICE_ACCESS,
       name  = UsbcDpSupported,
+      guid  = RK3576DXE_FORMSET_GUID;
+
+    efivarstore UINT8,
+      attribute = EFI_VARIABLE_BOOTSERVICE_ACCESS | EFI_VARIABLE_RUNTIME_ACCESS | EFI_VARIABLE_NON_VOLATILE,
+      name  = UsbcSsFlip,
+      guid  = RK3576DXE_FORMSET_GUID;
+
+    efivarstore UINT8,
+      attribute = EFI_VARIABLE_BOOTSERVICE_ACCESS,
+      name  = UsbcSsFlipSupported,
       guid  = RK3576DXE_FORMSET_GUID;
 
     efivarstore UINT8,
@@ -254,6 +274,26 @@ formset
     efivarstore UINT8,
       attribute = EFI_VARIABLE_BOOTSERVICE_ACCESS,
       name  = AcpiLedsSupported,
+      guid  = RK3576DXE_FORMSET_GUID;
+
+    efivarstore UINT8,
+      attribute = EFI_VARIABLE_BOOTSERVICE_ACCESS | EFI_VARIABLE_RUNTIME_ACCESS | EFI_VARIABLE_NON_VOLATILE,
+      name  = ChargeScreen,
+      guid  = RK3576DXE_FORMSET_GUID;
+
+    efivarstore UINT8,
+      attribute = EFI_VARIABLE_BOOTSERVICE_ACCESS,
+      name  = ChargeScreenSupported,
+      guid  = RK3576DXE_FORMSET_GUID;
+
+    efivarstore UINT8,
+      attribute = EFI_VARIABLE_BOOTSERVICE_ACCESS | EFI_VARIABLE_RUNTIME_ACCESS | EFI_VARIABLE_NON_VOLATILE,
+      name  = SdUhs,
+      guid  = RK3576DXE_FORMSET_GUID;
+
+    efivarstore UINT8,
+      attribute = EFI_VARIABLE_BOOTSERVICE_ACCESS,
+      name  = SdUhsSupported,
       guid  = RK3576DXE_FORMSET_GUID;
 
     efivarstore UINT8,
@@ -541,20 +581,32 @@ formset
             endoneof;
           endif;
 
-          oneof varid = AcpiVdec,
-            prompt      = STRING_TOKEN(STR_ACPI_VDEC_PROMPT),
-            help        = STRING_TOKEN(STR_ACPI_VDEC_HELP),
-            flags       = NUMERIC_SIZE_1 | INTERACTIVE | RESET_REQUIRED,
-            default     = FixedPcdGet8 (PcdAcpiVdecDefault),
-            option text = STRING_TOKEN(STR_DISABLED), value = 0, flags = 0;
-            option text = STRING_TOKEN(STR_ENABLED),  value = 1, flags = 0;
-          endoneof;
+          suppressif ideqval AcpiVdecShown == 0;
+            oneof varid = AcpiVdec,
+              prompt      = STRING_TOKEN(STR_ACPI_VDEC_PROMPT),
+              help        = STRING_TOKEN(STR_ACPI_VDEC_HELP),
+              flags       = NUMERIC_SIZE_1 | INTERACTIVE | RESET_REQUIRED,
+              default     = FixedPcdGet8 (PcdAcpiVdecDefault),
+              option text = STRING_TOKEN(STR_DISABLED), value = 0, flags = 0;
+              option text = STRING_TOKEN(STR_ENABLED),  value = 1, flags = 0;
+            endoneof;
+          endif;
           suppressif ideqval UsbcDpSupported == 0;
             oneof varid = UsbcDp,
               prompt      = STRING_TOKEN(STR_USBC_DP_PROMPT),
               help        = STRING_TOKEN(STR_USBC_DP_HELP),
               flags       = NUMERIC_SIZE_1 | INTERACTIVE | RESET_REQUIRED,
               default     = FixedPcdGet8 (PcdUsbcDpDefault),
+              option text = STRING_TOKEN(STR_DISABLED), value = 0, flags = 0;
+              option text = STRING_TOKEN(STR_ENABLED),  value = 1, flags = 0;
+            endoneof;
+          endif;
+          suppressif ideqval UsbcSsFlipSupported == 0;
+            oneof varid = UsbcSsFlip,
+              prompt      = STRING_TOKEN(STR_USBC_SS_FLIP_PROMPT),
+              help        = STRING_TOKEN(STR_USBC_SS_FLIP_HELP),
+              flags       = NUMERIC_SIZE_1 | INTERACTIVE | RESET_REQUIRED,
+              default     = FixedPcdGet8 (PcdUsbcSsFlipDefault),
               option text = STRING_TOKEN(STR_DISABLED), value = 0, flags = 0;
               option text = STRING_TOKEN(STR_ENABLED),  value = 1, flags = 0;
             endoneof;
@@ -611,6 +663,26 @@ formset
               help        = STRING_TOKEN(STR_ACPI_LEDS_HELP),
               flags       = NUMERIC_SIZE_1 | INTERACTIVE | RESET_REQUIRED,
               default     = FixedPcdGet8 (PcdAcpiLedsDefault),
+              option text = STRING_TOKEN(STR_DISABLED), value = 0, flags = 0;
+              option text = STRING_TOKEN(STR_ENABLED),  value = 1, flags = 0;
+            endoneof;
+          endif;
+          suppressif ideqval ChargeScreenSupported == 0;
+            oneof varid = ChargeScreen,
+              prompt      = STRING_TOKEN(STR_CHARGE_SCREEN_PROMPT),
+              help        = STRING_TOKEN(STR_CHARGE_SCREEN_HELP),
+              flags       = NUMERIC_SIZE_1 | INTERACTIVE,
+              default     = FixedPcdGet8 (PcdChargeScreenDefault),
+              option text = STRING_TOKEN(STR_DISABLED), value = 0, flags = 0;
+              option text = STRING_TOKEN(STR_ENABLED),  value = 1, flags = 0;
+            endoneof;
+          endif;
+          suppressif ideqval SdUhsSupported == 0;
+            oneof varid = SdUhs,
+              prompt      = STRING_TOKEN(STR_SD_UHS_PROMPT),
+              help        = STRING_TOKEN(STR_SD_UHS_HELP),
+              flags       = NUMERIC_SIZE_1 | INTERACTIVE | RESET_REQUIRED,
+              default     = FixedPcdGet8 (PcdSdUhsDefault),
               option text = STRING_TOKEN(STR_DISABLED), value = 0, flags = 0;
               option text = STRING_TOKEN(STR_ENABLED),  value = 1, flags = 0;
             endoneof;
@@ -915,6 +987,15 @@ formset
           option text = STRING_TOKEN(STR_DISPLAY_ROTATION_NONE), value = 1,   flags = 0;
           option text = STRING_TOKEN(STR_DISPLAY_ROTATION_90),   value = 90,  flags = 0;
           option text = STRING_TOKEN(STR_DISPLAY_ROTATION_270),  value = 270, flags = 0;
+        endoneof;
+
+        oneof varid = DisplayScale,
+          prompt      = STRING_TOKEN(STR_DISPLAY_SCALE_PROMPT),
+          help        = STRING_TOKEN(STR_DISPLAY_SCALE_HELP),
+          flags       = NUMERIC_SIZE_1 | INTERACTIVE | RESET_REQUIRED,
+          default     = FixedPcdGet8 (PcdDisplayScaleDefault),
+          option text = STRING_TOKEN(STR_DISPLAY_SCALE_NORMAL), value = 1, flags = 0;
+          option text = STRING_TOKEN(STR_DISPLAY_SCALE_LARGE),  value = 2, flags = 0;
         endoneof;
 
         //
