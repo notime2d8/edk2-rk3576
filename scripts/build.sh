@@ -10,6 +10,9 @@
 # Usage:
 #   scripts/build.sh <board>          # boards/<board>.conf
 #   scripts/build.sh <board> clean    # wipe Build/ and Conf/ first
+#   scripts/build.sh vitapro hdmi    # build the experimental HDMI firmware
+#   scripts/build.sh vitapro hdmi-nldo3-test  # also test HDMI at 837.5 mV
+#   scripts/build.sh vitapro usb-late-attach-test  # legacy alias with a distinct build label
 #
 set -euo pipefail
 
@@ -95,11 +98,44 @@ if ! git -C "$ROOT" diff --quiet --ignore-submodules=all HEAD -- 2>/dev/null; th
   FW_REV="${FW_REV}-dirty"
 fi
 
+BUILD_OPTIONS=()
+if [ "$BOARD" = vitapro ]; then
+    case "${2:-}" in
+        usb-late-attach-test)
+            BUILD_OPTIONS=(-D VITA_USB_LATE_ATTACH_TEST=TRUE)
+            FW_REV="${FW_REV}-$2"
+            ;;
+        hdmi|hdmi-nldo3-test)
+            BUILD_OPTIONS=(-D RK_DW_HDMI_QP_ENABLE=TRUE)
+            FW_REV="${FW_REV}-$2"
+            ;;
+    esac
+    if [ "${2:-}" = hdmi-nldo3-test ]; then
+        BUILD_OPTIONS+=(-D VITA_HDMI_NLDO3_TEST=TRUE)
+    fi
+    # The panel's video port (VitaPro.dsc): VITA_PANEL_VP=1 puts it on VP1.
+    if [ -n "${VITA_PANEL_VP:-}" ]; then
+        BUILD_OPTIONS+=(-D VITA_PANEL_VP="$VITA_PANEL_VP")
+        FW_REV="${FW_REV}-PanelVp${VITA_PANEL_VP}"
+    fi
+    # DisplayPort audio test (VitaPro.dsc): VITA_DP_AUDIO=1 clocks spdif_tx3 and describes it in the DSDT.
+    if [ "${VITA_DP_AUDIO:-}" = 1 ]; then
+        BUILD_OPTIONS+=(-D VITA_DP_AUDIO_TEST=TRUE)
+        FW_REV="${FW_REV}-DpAudio"
+    fi
+    # CPU rail test builds (VitaPro.dsc): VITA_CPU_TEST=CPU1608 or CPU1800RAILS.
+    if [ -n "${VITA_CPU_TEST:-}" ]; then
+        BUILD_OPTIONS+=(-D VITA_CPU_TEST="$VITA_CPU_TEST")
+        FW_REV="${FW_REV}-${VITA_CPU_TEST}"
+    fi
+fi
+
 set +e
 build -s -n "$(nproc)" -a AARCH64 -t GCC \
       -p "$DSC_FILE" \
       -b RELEASE \
       -D FIRMWARE_VER="rk3576-${PLATFORM_NAME}-${FW_REV}" \
+      "${BUILD_OPTIONS[@]}" \
       2>&1 | tee "$LOG"
 rc="${PIPESTATUS[0]}"
 set -e
