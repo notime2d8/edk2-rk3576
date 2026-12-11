@@ -30,6 +30,7 @@
   IoLib
   PcdLib
   BaseLib
+  SynchronizationLib
   DebugLib
   DxeServicesTableLib
   UefiLib
