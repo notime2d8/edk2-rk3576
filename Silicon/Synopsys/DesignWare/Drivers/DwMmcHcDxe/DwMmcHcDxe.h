@@ -732,6 +732,17 @@ DwMmcWaitTrbEnv (
   );
 
 /**
+  Bring the controller back to idle after a failed command or transfer.
+
+  @param[in] Private        A pointer to the DW_MMC_HC_PRIVATE_DATA instance.
+
+**/
+VOID
+DwMmcHcRecover (
+  IN DW_MMC_HC_PRIVATE_DATA  *Private
+  );
+
+/**
   Execute the specified TRB.
 
   @param[in] Private        A pointer to the DW_MMC_HC_PRIVATE_DATA instance.

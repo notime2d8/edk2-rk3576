@@ -639,6 +639,71 @@ DwMmcHcStartDma (
   return EFI_SUCCESS;
 }
 
+/**
+  Wait for the internal DMA controller to finish a transfer.
+
+  @param[in] DevBase        The controller's register base.
+  @param[in] DoneBit        DW_MMC_IDSTS_RI for a read, DW_MMC_IDSTS_TI for a
+                            write.
+  @param[in] TimeoutUs      The packet's timeout in microseconds; 0 waits
+                            without a limit.
+
+  @retval EFI_SUCCESS       The transfer is done.
+  @retval EFI_TIMEOUT       It did not finish in time.
+
+**/
+STATIC
+EFI_STATUS
+DwMmcHcWaitDma (
+  IN UINTN   DevBase,
+  IN UINT32  DoneBit,
+  IN UINT64  TimeoutUs
+  )
+{
+  UINT64  Budget;
+
+  Budget = MAX (TimeoutUs, DW_MMC_HC_GENERIC_TIMEOUT) / 10;
+  while ((MmioRead32 (DevBase + DW_MMC_IDSTS) & DoneBit) == 0) {
+    if ((TimeoutUs != 0) && (Budget-- == 0)) {
+      return EFI_TIMEOUT;
+    }
+
+    MicroSecondDelay (10);
+  }
+
+  return EFI_SUCCESS;
+}
+
+/**
+  Bring the controller back to idle after a failed command or transfer, so
+  that the next command starts clean: empty the FIFO, clear the latched
+  interrupt status and give the card up to a second to release the data lines.
+
+  @param[in] Private        A pointer to the DW_MMC_HC_PRIVATE_DATA instance.
+
+**/
+VOID
+DwMmcHcRecover (
+  IN DW_MMC_HC_PRIVATE_DATA  *Private
+  )
+{
+  UINTN   DevBase;
+  UINT32  Budget;
+
+  DevBase = Private->DevBase;
+
+  DwMmcHcWaitReset (DevBase, DW_MMC_CTRL_FIFO_RESET);
+  MmioWrite32 (DevBase + DW_MMC_RINTSTS, ~0U);
+
+  for (Budget = 10000; Budget != 0; Budget--) {
+    if ((MmioRead32 (DevBase + DW_MMC_STATUS) & DW_MMC_STS_DATA_BUSY) == 0) {
+      break;
+    }
+
+    MicroSecondDelay (100);
+  }
+}
+
 EFI_STATUS
 DwMmcHcStopDma (
   IN DW_MMC_HC_PRIVATE_DATA  *Private,
@@ -1206,7 +1271,7 @@ DwEmmcExecTrb (
   UINT32                               IntStatus;
   UINT32                               Argument;
   UINT32                               ErrMask;
-  UINT32                               Timeout;
+  UINT64                               Budget;
 
   Packet  = Trb->Packet;
   DevBase = Trb->Private->DevBase;
@@ -1294,10 +1359,22 @@ DwEmmcExecTrb (
   ErrMask = DW_MMC_INT_EBE | DW_MMC_INT_HLE | DW_MMC_INT_RTO |
             DW_MMC_INT_RCRC | DW_MMC_INT_RE;
   ErrMask |= DW_MMC_INT_DCRC | DW_MMC_INT_DRT | DW_MMC_INT_SBE;
+  //
+  // 10 us a pass. The budget used to be set inside the loop, so it never ran
+  // out: the packet's own timeout now bounds the wait (0 = no limit, at least
+  // one second otherwise).
+  //
+  Budget = MAX (Packet->Timeout, DW_MMC_HC_GENERIC_TIMEOUT) / 10;
   do {
-    Timeout = 10000;
-    if (--Timeout == 0) {
-      break;
+    if ((Packet->Timeout != 0) && (Budget-- == 0)) {
+      DEBUG ((
+        DEBUG_ERROR,
+        "%a: Timed out. CmdIndex=%d, IntStatus=%p\n",
+        __func__,
+        Packet->SdMmcCmdBlk->CommandIndex,
+        MmioRead32 (DevBase + DW_MMC_RINTSTS)
+        ));
+      return EFI_TIMEOUT;
     }
 
     IntStatus = MmioRead32 (DevBase + DW_MMC_RINTSTS);
@@ -1369,7 +1446,6 @@ DwSdExecTrb (
   UINT32                               Argument;
   UINT32                               ErrMask;
   UINT32                               Timeout;
-  UINT32                               Idsts;
   UINT32                               BytCnt;
   UINT32                               BlkSize;
   EFI_STATUS                           Status;
@@ -1522,22 +1598,20 @@ DwSdExecTrb (
         return Status;
       }
     } else {
-      if (Packet->InTransferLength) {
-        do {
-          Idsts = MmioRead32 (DevBase + DW_MMC_IDSTS);
-        } while ((Idsts & DW_MMC_IDSTS_RI) == 0);
-
-        Status = DwMmcHcStopDma (Private, Trb);
+      if (Packet->InTransferLength || Packet->OutTransferLength) {
+        Status = DwMmcHcWaitDma (
+                   DevBase,
+                   Packet->InTransferLength ? DW_MMC_IDSTS_RI : DW_MMC_IDSTS_TI,
+                   Packet->Timeout
+                   );
+        DwMmcHcStopDma (Private, Trb);
         if (EFI_ERROR (Status)) {
-          return Status;
-        }
-      } else if (Packet->OutTransferLength) {
-        do {
-          Idsts = MmioRead32 (DevBase + DW_MMC_IDSTS);
-        } while ((Idsts & DW_MMC_IDSTS_TI) == 0);
-
-        Status = DwMmcHcStopDma (Private, Trb);
-        if (EFI_ERROR (Status)) {
+          DEBUG ((
+            DEBUG_ERROR,
+            "%a: DMA timed out. CmdIndex=%d\n",
+            __func__,
+            Packet->SdMmcCmdBlk->CommandIndex
+            ));
           return Status;
         }
       } /* Packet->InTransferLength */
@@ -1679,14 +1753,19 @@ DwMmcCheckTrbResult (
     return EFI_SUCCESS;
   }
 
+  //
+  // The callers poll this with the packet's timeout. It used to spin here
+  // until the DMA finished, which is forever when the transfer has failed.
+  //
+  Idsts = MmioRead32 (DevBase + DW_MMC_IDSTS);
   if (Packet->InTransferLength) {
-    do {
-      Idsts = MmioRead32 (DevBase + DW_MMC_IDSTS);
-    } while ((Idsts & BIT1) == 0);
+    if ((Idsts & DW_MMC_IDSTS_RI) == 0) {
+      return EFI_NOT_READY;
+    }
   } else if (Packet->OutTransferLength) {
-    do {
-      Idsts = MmioRead32 (DevBase + DW_MMC_IDSTS);
-    } while ((Idsts & BIT0) == 0);
+    if ((Idsts & DW_MMC_IDSTS_TI) == 0) {
+      return EFI_NOT_READY;
+    }
   } else {
     return EFI_SUCCESS;
   }
