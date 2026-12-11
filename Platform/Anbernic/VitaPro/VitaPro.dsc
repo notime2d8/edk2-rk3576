@@ -34,13 +34,16 @@
 !ifndef VITA_HDMI_NLDO3_TEST
   DEFINE VITA_HDMI_NLDO3_TEST      = TRUE
 !endif
-  # CPU rail tests for the Windows 0x1A/0x5100 (scripts/build.sh reads
-  # VITA_CPU_TEST from the environment): NONE (the board's normal 1800 MHz
-  # at inherited rails), CPU1608 (both clusters at 1608 MHz), or
-  # CPU1800RAILS (BUCK1 and BUCK3 raised to 875 mV, then 1800 MHz).  Both
-  # tests log the rails at boot to the NV variable VitaCpuRailLog.
+  # CPU rails at boot (scripts/build.sh reads VITA_CPU_TEST from the
+  # environment): CPU1800RAILS, the default, raises BUCK1 and BUCK3 to at
+  # least 875 mV and then sets 1800 MHz; the CPU speed governor
+  # (CpuFreq.asl, vitacpufreq) needs it, because it can leave a rail as low
+  # as 725 mV and the RK806 keeps that across a SoC-only reset.  NONE
+  # (1800 MHz at the inherited rails) and CPU1608 (both clusters at
+  # 1608 MHz) are the older tests.  CPU1800RAILS and CPU1608 log the rails
+  # at boot to the NV variable VitaCpuRailLog.
 !ifndef VITA_CPU_TEST
-  DEFINE VITA_CPU_TEST             = NONE
+  DEFINE VITA_CPU_TEST             = CPU1800RAILS
 !endif
   DEFINE RK_DISPLAY_ENABLE         = TRUE
   DEFINE RK_DW_MIPI_DSI2_ENABLE    = TRUE
@@ -151,6 +154,9 @@
   gRK3576TokenSpaceGuid.PcdCpuRailLog|TRUE
   gRK3576TokenSpaceGuid.PcdCpuRailBuildTag|1
 !elseif $(VITA_CPU_TEST) == CPU1800RAILS
+  # Also the build to use with the Windows CPU governor (vitacpufreq,
+  # AcpiTables/CpuFreq.asl): the governor may leave either rail as low as
+  # 725 mV, and this build raises both before it sets 1800 MHz.
   # 0x1A test: 1800 MHz with BUCK1 (A72) and BUCK3 (A53) raised to 875 mV
   # first: 50 mV over mainline's 825 mV (A53) and 75 mV over 800 mV (A72),
   # under the 950 mV rail maximum.  A rail that cannot be raised keeps its
@@ -178,6 +184,8 @@
   # No "Board LEDs" option: the three status LEDs need the battery state, so vitabatt drives them.
   gRK3576TokenSpaceGuid.PcdAcpiNpuDefault|1
   gRK3576TokenSpaceGuid.PcdAcpiVdecDefault|1
+  # Modern Standby (S0 idle) on by default: sleep and wake passed on the Vita 2026-12-04.
+  gRK3576TokenSpaceGuid.PcdAcpiS0LowPowerIdleDefault|1
   # vqmmc is RK806 PLDO5 (vccio_sd_s0): "SD card UHS-I (test)" in setup.
   gRK3576TokenSpaceGuid.PcdSdUhsSupported|TRUE
   # On by default: the variable store lives on the boot card, so every freshly

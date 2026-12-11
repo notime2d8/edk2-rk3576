@@ -49,6 +49,9 @@ DefinitionBlock ("Dsdt.aml", "DSDT", 2, "RKCP  ", "RKVITA  ", 1)
 #include "Touch.asl"
 #include "Accelerometer.asl"
 
+    // CPU frequency and voltage scaling for the Windows governor (vitacpufreq).
+#include "CpuFreq.asl"
+
     // The Windows battery driver reads telemetry through UEFI runtime services.
     // I2C6 is private to firmware so that the RTC shares the same bus lock.
     Device (VBAT) {

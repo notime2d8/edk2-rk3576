@@ -18,6 +18,9 @@
   $(RK_COMMON_ACPI_DIR)/Spcr.aslc
   $(RK_COMMON_ACPI_DIR)/Dbg2.aslc
   $(RK_COMMON_ACPI_DIR)/Pptt.aslc
+  $(RK_COMMON_ACPI_DIR)/Csrt.aslc
+  $(RK_COMMON_ACPI_DIR)/CpuIdle.asl
+  $(RK_COMMON_ACPI_DIR)/CpuIdleWfi.asl
   $(RK_COMMON_ACPI_DIR)/Npu.asl
   $(RK_COMMON_ACPI_DIR)/Vdec.asl
   $(RK_COMMON_ACPI_DIR)/PwrKey.asl
@@ -44,3 +47,5 @@
   gRK3576TokenSpaceGuid.PcdAnalogAudioPreset
   gRK3588TokenSpaceGuid.PcdHdmiAudioPreset
   gRK3588TokenSpaceGuid.PcdDpAudioPreset
+  gRockchipTokenSpaceGuid.PcdRkMtlMailBoxBase
+  gRockchipTokenSpaceGuid.PcdRkMtlMailBoxSmcId
