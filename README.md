@@ -1,99 +1,87 @@
-# edk2-rk3576
+# edk2-rk3576 for the Anbernic RG Vita Pro
 
-English | [简体中文](README.zh-CN.md)
+UEFI firmware (EDK2 / TianoCore) for the Anbernic RG Vita Pro handheld
+(Rockchip RK3576), so it boots Windows 11 23H2 ARM64 and Linux like a PC.
+This is the `rg-vita-pro` branch of a fork of
+[gahingwoo/edk2-rk3576](https://github.com/gahingwoo/edk2-rk3576), whose
+`main` (the CM5-IO, ROCK 4D and TaishanPi 3M) it follows.
 
-[![SoC](https://img.shields.io/badge/SoC-RK3576-blue)]()
-[![License](https://img.shields.io/badge/license-BSD--2--Clause--Patent-lightgrey)](LICENSE)
-[![Flash](https://img.shields.io/badge/flash-WebUSB%20browser%20tool-informational)](https://flash.gahingwoo.com/)
-[![Docs](https://img.shields.io/badge/docs-edk2--rk3576.gahingwoo.com-informational)](https://edk2-rk3576.gahingwoo.com/)
-
-UEFI firmware (EDK2 / TianoCore) for Rockchip RK3576 boards. It boots Linux
-the way a PC does, and Windows 11 23H2 on all three boards.
-
-More UEFI firmware maintained by gahingwoo: [uefi.gahingwoo.com](https://uefi.gahingwoo.com/)
+> **Unofficial, test quality.** Anbernic and the upstream project do not
+> support this port. The firmware runs from a microSD card and leaves the
+> handheld's own storage alone; use it at your own risk.
 
 ```
 BootROM -> U-Boot SPL -> TF-A BL31 -> EDK2 (BL33) -> OS
 ```
 
-| Windows 11 on the TaishanPi 3M | Fedora on the CM5-IO |
-|---|---|
-| ![Windows 11 23H2 on the TaishanPi 3M](docs/imgs/tspi3m-win11-desktop.jpg) | ![Fedora GNOME on the CM5-IO](docs/imgs/cm5io-desktop.png) |
+A working Vita Pro under Windows needs four parts:
 
-## Boards
+| Part | Where |
+| --- | --- |
+| This firmware | this branch |
+| Windows drivers: input, sound, storage, power, sensors, VitaControl | [notime2d8/woa-rk3576](https://github.com/notime2d8/woa-rk3576/tree/rg-vita-pro) |
+| Mali-G52 display and graphics driver | [notime2d8/wddm-mali-g52](https://github.com/notime2d8/wddm-mali-g52/tree/rg-vita-pro) |
+| RTL8852BE Wi-Fi driver | [notime2d8/rtw89-win](https://github.com/notime2d8/rtw89-win/tree/rg-vita-pro) |
 
-<!-- generated:boards -->
+## What the firmware does
 
-| Board | Build | Firmware on | Images |
-|---|---|---|---|
-| [ArmSoM CM5-IO](docs/boards/cm5io.md) | `cm5io` | eMMC or SD card | `CM5IO-emmc-edk2-<ver>.img`, `CM5IO-sdcard-edk2-<ver>.img` |
-| [Radxa ROCK 4D](docs/boards/rock4d.md) | `rock4d` | SPI NOR | `ROCK4D-spi-edk2-<ver>.img` |
-| [JLCLab (LCKFB) TaishanPi 3M](docs/boards/tspi3m.md) | `tspi3m` | eMMC or SD card | `TaishanPi3M-emmc-edk2-<ver>.img`, `TaishanPi3M-sdcard-edk2-<ver>.img` |
+**Screen and boot.** The TD4310 MIPI DSI panel (portrait 1080x1920) with
+menus, the boot logo and Windows' boot text turned upright and a Large
+firmware text size; HDMI. The D-pad and buttons work in the firmware (A =
+Enter, B = Esc, Menu opens setup). The status LEDs show boot progress: red
+at SPL, amber once the firmware image is loaded, green when EDK2 runs.
 
-<!-- /generated -->
+**Battery and charging.** The fuel gauge (CW2217) and charger (SGM41542)
+belong to the firmware, also under Windows, which reads them through
+runtime variables: battery level, power, temperature, a charge limit,
+charging current chosen by battery temperature. When a charger switches
+the handheld on, an off-mode charge screen shows the battery; hold the
+power button to start the OS.
 
-What has run, on one unit of each board ([testing](docs/dev/testing.md)):
+**USB-C.** A USB Power Delivery sink (9 V 2 A), USB host with hubs and
+plug-in after boot in either orientation, DisplayPort Alt Mode to a screen
+or dock, and a clean power-off with a device attached.
 
-- ROCK 4D: Linux (Fedora from NVMe), Windows 11 23H2 from NVMe with GPU,
-  Ethernet, audio, NPU.
-- CM5-IO: Linux (Fedora from NVMe), Windows 11 23H2 desktop from the eMMC.
-- TaishanPi 3M: Windows 11 23H2 with GPU, DSI touch screen, audio,
-  Bluetooth, NPU; Armbian edge [with limits](docs/linux.md#jlclab-lckfb-taishanpi-3m).
+**Storage.** Both microSD slots at UHS-I SDR104 (1.8 V switched through
+the RK806 PMIC for TF1 and a GPIO for TF2); failed block transfers are
+recovered instead of losing the boot volume.
 
-What each build contains: [board features](docs/BOARD-FEATURES.md).
-Serial console: 1500000 8N1.
+**Devices for the OS.** ACPI descriptions for the gamepad (sticks over
+SPI, rumble motor on PWM), touch controller, motion sensors, HOME/PLAY and
+volume keys, speakers (ES8388 with two AW87391 amplifiers), HDMI and
+DisplayPort audio, RTL8852BE Wi-Fi (with a PCIe power cycle at boot),
+Bluetooth on UART6, RTC, thermal zones, NPU and video decoder.
 
-## Get started
+**Power and clocks.** CPU at 1800 MHz with its rails set first, the GPU
+rail for the Windows frequency driver, RK806 power-off at shutdown and
+restarts through the PMIC, and a record of why the PMIC started.
 
-1. Download an image: the
-   [latest release](https://github.com/gahingwoo/edk2-rk3576/releases/latest)
-   (0.6.2), or the [`ci` build](docs/flash.md#the-rolling-ci-build) of `main`.
-2. Write it ([flashing](docs/flash.md)) with
-   [Maskrom Studio](https://github.com/gahingwoo/maskrom-studio),
-   [flash.gahingwoo.com](https://flash.gahingwoo.com/) (Chrome or Edge) or
-   `rkdeveloptool`.
-3. Install an OS: [Windows](docs/windows.md) (23H2 only; RK3576 is ARMv8.0)
-   or [Linux](docs/linux.md). Armbian with its own U-Boot, once from the boot
-   manager: [Armbian (U-Boot)](docs/armbian-boot.md).
-4. Problems: [troubleshooting](docs/troubleshooting.md),
-   [known issues](docs/known-issues.md).
+**Tools.** VitaMemTest.efi (memory test), CpuProbe and BluetoothProbe.
 
-Firmware features (Chinese menus, screenshots, debug report, Reset All
-Settings, NTP clock, on-screen keyboard): [firmware menus](docs/firmware-menus.md).
-Pictures: [gallery](docs/gallery.md).
+## Build and flash
 
-## Related projects
-
-| Repository | What |
-|---|---|
-| [woa-rockchip](https://github.com/gahingwoo/woa-rockchip) | Windows drivers and the WinPE install image |
-| [wddm-mali](https://github.com/gahingwoo/wddm-mali) | Windows GPU and display driver for the Mali-G52 |
-| [woa-rk3576-npu](https://github.com/gahingwoo/woa-rk3576-npu) | Windows NPU driver and the charsiu LLM runtime |
-| [maskrom-studio](https://github.com/gahingwoo/maskrom-studio) | Desktop app: firmware, Windows without a USB stick, back to Armbian or the factory image |
-| [edk2-webflash](https://github.com/gahingwoo/edk2-webflash) | The browser flasher at flash.gahingwoo.com |
-
-## Build
+On an x86-64 Linux host, as in [Building](docs/dev/building.md):
 
 ```bash
+git submodule update --init --recursive
 scripts/setup-host.sh
-scripts/build.sh   cm5io      # or rock4d, tspi3m
-scripts/package.sh cm5io      # -> out/CM5IO/
+scripts/build-spl.sh vitapro
+scripts/build.sh vitapro
+scripts/package.sh vitapro
 ```
 
-[Building](docs/dev/building.md) · [Architecture](docs/dev/architecture.md) ·
-[Image layout](docs/dev/image-layout.md) · [Hardware](docs/dev/hardware.md) ·
-[ACPI](docs/dev/acpi.md) · [Testing](docs/dev/testing.md) ·
-[Releasing](docs/dev/releasing.md) · [Core patches](patches/README.md) ·
-[History](docs/history/README.md)
+Write `out/VitaPro/VitaPro-sdcard.img` at offset zero on a microSD card
+(this replaces the first 32 MiB and the partition table), put it in TF1
+and power on. Board notes, build switches and the Windows bring-up are in
+[docs/boards/vitapro.md](docs/boards/vitapro.md).
 
-## Acknowledgements
+## Credits and licence
 
-Thanks to [JLC](https://jlc.com/) (嘉立创) for sponsoring the JLCLab (LCKFB)
-TaishanPi 3M, its MIPI DSI screen, the fan and the EC20 4G module, and to
-[ArmSoM](https://www.armsom.org/) for sponsoring the CM5 module and the
-CM5-IO board.
-
-## Licence
-
-BSD-2-Clause-Patent, like TianoCore and edk2-rockchip. Code taken from Linux,
-U-Boot and Rockchip keeps its own licence; [LICENSE](LICENSE) lists those files.
+All credit for the RK3576 EDK2 port goes to Ga Hing Woo
+([gahingwoo](https://github.com/gahingwoo)) and the edk2-rk3576
+contributors; this branch adds the RG Vita Pro board on top. The vendor
+Android kernel and Armbian's RG Vita Pro configuration were the hardware
+references. The firmware is BSD-2-Clause-Patent ([LICENSE](LICENSE));
+imported code keeps its own terms. The upstream README is in
+[README.zh-CN.md](README.zh-CN.md) (Chinese) and on
+[edk2-rk3576.gahingwoo.com](https://edk2-rk3576.gahingwoo.com/).
