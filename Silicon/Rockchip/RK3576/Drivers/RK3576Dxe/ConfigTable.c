@@ -146,10 +146,11 @@ SetupConfigTableVariables (
   }
 
   //
-  // AcpiCpuIdleStates: which _LPI SSDT is installed, CpuIdle.asl (1, WFI
-  // and core power-down) or CpuIdleWfi.asl (0, WFI only).
-  // Every board that builds ACPI tables carries it, so there is no
-  // "supported" variable.
+  // AcpiCpuIdleStates: which _LPI SSDT is installed, CpuIdleWfi.asl (0, WFI
+  // only) or CpuIdle.asl (1, WFI and core power-down, with the CSRT
+  // always-on timer; 2, the same with the GTDT Always-On diagnostic
+  // instead of the CSRT).  Every board that builds ACPI tables carries it,
+  // so there is no "supported" variable.
   //
   Size   = sizeof (UINT8);
   Status = gRT->GetVariable (
@@ -159,8 +160,24 @@ SetupConfigTableVariables (
                   &Size,
                   &Var8
                   );
-  if (EFI_ERROR (Status)) {
+  if (EFI_ERROR (Status) || (Var8 > 2)) {
     Status = PcdSet8S (PcdAcpiCpuIdleStates, FixedPcdGet8 (PcdAcpiCpuIdleStatesDefault));
+    ASSERT_EFI_ERROR (Status);
+  }
+
+  //
+  // AcpiS0LowPowerIdle: FADT LOW_POWER_S0_IDLE_CAPABLE (Modern Standby).
+  //
+  Size   = sizeof (UINT8);
+  Status = gRT->GetVariable (
+                  L"AcpiS0LowPowerIdle",
+                  &gRK3576DxeFormSetGuid,
+                  NULL,
+                  &Size,
+                  &Var8
+                  );
+  if (EFI_ERROR (Status) || (Var8 > 1)) {
+    Status = PcdSet8S (PcdAcpiS0LowPowerIdle, FixedPcdGet8 (PcdAcpiS0LowPowerIdleDefault));
     ASSERT_EFI_ERROR (Status);
   }
 

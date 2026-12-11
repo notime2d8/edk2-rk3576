@@ -115,6 +115,20 @@ DefinitionBlock ("CpuIdleWfi.aml", "SSDT", 2, "RKCP  ", "RKWFI   ", 1)
       Return (Arg3)
     }
 
+    //
+    // Install target for the HalExtRk3576Timer package (ACPI\RKCP0A40), the
+    // HAL extension that registers the CSRT always-on timer (Csrt.aslc).  It
+    // has no resources; the package only writes the OSExtensionDatabase
+    // entry winload reads.  Present in both CPU idle SSDTs so the package
+    // can be installed while the option is still off.
+    //
+    Device (ATMR)
+    {
+      Name (_HID, "RKCP0A40")
+      Name (_UID, Zero)
+      Method (_STA, 0, NotSerialized) { Return (0x0F) }
+    }
+
     Scope (PKG0)
     {
       Name (PLPI, Package () {

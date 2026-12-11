@@ -98,6 +98,7 @@
   gRK3576TokenSpaceGuid.PcdAcpiFanControlSupported
   gRK3576TokenSpaceGuid.PcdAcpiFanControlDefault
   gRK3576TokenSpaceGuid.PcdAcpiCpuIdleStatesDefault
+  gRK3576TokenSpaceGuid.PcdAcpiS0LowPowerIdleDefault
   gRK3576TokenSpaceGuid.PcdCpuMaxFreqSupported
   gRK3576TokenSpaceGuid.PcdCpuMaxFreqDefault
   gRK3576TokenSpaceGuid.PcdCpuRailLog
@@ -178,6 +179,7 @@
   gRK3576TokenSpaceGuid.PcdFdtForceGop
   gRK3576TokenSpaceGuid.PcdAcpiFanControl
   gRK3576TokenSpaceGuid.PcdAcpiCpuIdleStates
+  gRK3576TokenSpaceGuid.PcdAcpiS0LowPowerIdle
   gRK3576TokenSpaceGuid.PcdCpuMaxFreq
   gRK3576TokenSpaceGuid.PcdGpuRail775
   gRK3576TokenSpaceGuid.PcdAcpiNpu

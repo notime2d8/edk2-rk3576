@@ -545,11 +545,50 @@ RK3576CpuMaxFreqSetupVariables (
   }
 }
 
+//
+// For the Windows CPU governor (vitacpufreq, Platform/Anbernic/VitaPro
+// CpuFreq.asl): whether this chip may run mainline's top operating points
+// (A53 2016 MHz, A72 2208 MHz). Volatile, BS|RT, one byte. The driver reads
+// it with ExGetFirmwareEnvironmentVariable and stays at 1800 MHz unless it
+// reads 1.
+//
+// Always 0: the RG Vita Pro stays at 1800 MHz at most, the rate this
+// firmware boots both clusters at (VitaPro.dsc), so no rate above 1800 MHz
+// is ever offered to Windows, whatever the chip's OTP says.
+// vitacpufreq 1.0.0.2 and later carry no operating point above 1800 MHz
+// either.
+//
+STATIC EFI_GUID  mVitaCpuDvfsGuid = {
+  0x7d3c1a52, 0x6b0e, 0x4c71, { 0x9e, 0x2a, 0x5f, 0x81, 0x3d, 0x40, 0xc6, 0x19 }
+};
+
+STATIC
+VOID
+PublishCpuTopOpp (
+  VOID
+  )
+{
+  EFI_STATUS  Status;
+  UINT8       Top;
+
+  Top    = 0;
+  Status = gRT->SetVariable (
+                  L"VitaCpuTopOpp",
+                  &mVitaCpuDvfsGuid,
+                  EFI_VARIABLE_BOOTSERVICE_ACCESS | EFI_VARIABLE_RUNTIME_ACCESS,
+                  sizeof (Top),
+                  &Top
+                  );
+  DEBUG ((DEBUG_ERROR, "CpuMaxFreq: VitaCpuTopOpp = %u (%r)\n", Top, Status));
+}
+
 VOID
 RK3576CpuMaxFreqStart (
   IN SCMI_CLOCK2_PROTOCOL  *Clock
   )
 {
+  PublishCpuTopOpp ();
+
   if (!FixedPcdGetBool (PcdCpuMaxFreqSupported)) {
     return;
   }

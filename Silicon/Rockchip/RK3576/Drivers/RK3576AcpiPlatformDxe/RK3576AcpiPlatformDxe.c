@@ -25,6 +25,7 @@
 #include <Library/BaseMemoryLib.h>
 #include <Library/DebugLib.h>
 #include <Library/DevicePathLib.h>
+#include <Library/IoLib.h>
 #include <Library/MemoryAllocationLib.h>
 #include <Library/UefiBootServicesTableLib.h>
 #include <Library/UefiLib.h>
@@ -456,9 +457,11 @@ FanModeOnPoint (
 // Exactly one CPU idle SSDT is installed, chosen by "CPU Idle States" in
 // setup (PcdAcpiCpuIdleStates):
 //
-//   enabled   AcpiTables/CpuIdle.asl,    OEM table ID "RKLPI": WFI and core
-//             power-down.
-//   disabled  AcpiTables/CpuIdleWfi.asl, OEM table ID "RKWFI": WFI only.
+//   1, 2      AcpiTables/CpuIdle.asl,    OEM table ID "RKLPI": WFI and core
+//             power-down.  1 also installs the CSRT always-on timer
+//             (AcpiTables/Csrt.aslc); 2 marks the GTDT timers Always-On
+//             instead (diagnostic, see CpuIdleGtdtAlwaysOn).
+//   0         AcpiTables/CpuIdleWfi.asl, OEM table ID "RKWFI": WFI only.
 //
 // Both define _LPI on the same eight processors and the same \_SB._OSC, so
 // installing both would be a duplicate-object error.  The WFI-only table is
@@ -532,17 +535,17 @@ FanModeOnPoint (
 #define SARADC_SSDT_OEM_TABLE_ID  SIGNATURE_64 ('R', 'K', 'S', 'A', 'R', 'A', 'D', 'C')
 
 //
-// UNTESTED EXPERIMENT for the 0x5C bugcheck with CpuIdle.asl ("RKLPI"; see
-// its "Windows: bugcheck 0x5C").  Hypothesis: the HAL refuses an idle state
-// that loses core context because the GTDT names no timer that keeps
-// running through it.  With "CPU Idle States" on, and only then, the
-// per-core timers' Always-On capability flag is set in the GTDT, so the
-// HAL's check (if that is the check) passes.
+// DIAGNOSTIC for the 0x5C bugcheck with CpuIdle.asl ("RKLPI"; see its
+// "Windows: bugcheck 0x5C"), "CPU Idle States" = 2 only.  The cause is
+// confirmed: Windows' idle path needs a TIMER_ALWAYS_ON timer once the
+// clock timer (the per-core generic timer) can stop, and bugchecks 0x5C
+// 0x113, 0x21 when it has none.  Marking the per-core timers Always-On in
+// the GTDT makes the HAL skip that path.
 //
 // The flag is not true on RK3576: a powered-down core's comparator stops
-// (mainline's local-timer-stop).  So this only tests the hypothesis.  If
-// Windows then boots, expect timers on idle cores to fire late (a slow
-// clock, stalls until some other interrupt), and do not ship it as a fix.
+// (mainline's local-timer-stop).  Expect timers on idle cores to fire late
+// (a slow clock, stalls until some other interrupt).  Setting 1 is the
+// real fix: the CSRT always-on timer and the HalExtRk3576Timer extension.
 //
 STATIC
 VOID
@@ -565,6 +568,59 @@ CpuIdleGtdtAlwaysOn (
   DEBUG ((
     DEBUG_ERROR,
     "AcpiPlatform: CPU idle states on: GTDT timers marked Always-On (untested 0x5C experiment)\n"
+    ));
+}
+
+//
+// The CSRT always-on timer (AcpiTables/Csrt.aslc, BUSTIMER0 channel 0) is
+// published with "CPU Idle States" = 1 only, so winload loads the
+// HalExtRk3576Timer HAL extension only then.  Its clocks are ungated and
+// CLK_TIMER0_ROOT is switched to xin24m (the 24 MHz the CSRT states) before
+// the table goes out; the channel itself is left stopped for the HAL
+// extension.  Register bits from Linux drivers/clk/rockchip/clk-rk3576.c:
+//
+//   PCLK_BUSTIMER0   CLKGATE_CON(17) bit 3
+//   CLK_TIMER0_ROOT  CLKGATE_CON(17) bit 5, mux CLKSEL_CON(71) bit 14
+//                    (0 clk_cpll_div10, 1 xin24m)
+//   CLK_TIMER0       CLKGATE_CON(17) bit 6
+//
+// Rockchip CRU registers take a write mask in bits 31:16; a gate bit of 0
+// is clock on.
+//
+#define RK3576_CRU_BASE_ADDR          0x27200000
+#define RK3576_CRU_CLKSEL_CON71       (RK3576_CRU_BASE_ADDR + 0x0300 + 71 * 4)
+#define RK3576_CRU_CLKGATE_CON17      (RK3576_CRU_BASE_ADDR + 0x0800 + 17 * 4)
+#define RK3576_TIMER0_ROOT_SEL_24M    BIT14
+#define RK3576_TIMER0_GATE_BITS       (BIT3 | BIT5 | BIT6)
+
+#define RK3576_AO_TIMER_CH0_BASE      0x2ACC0000
+#define RK3576_TIMER_CONTROL          0x10
+#define RK3576_TIMER_INT_STATUS       0x18
+
+STATIC
+VOID
+CpuIdleAlwaysOnTimerClockInit (
+  VOID
+  )
+{
+  MmioWrite32 (
+    RK3576_CRU_CLKSEL_CON71,
+    (RK3576_TIMER0_ROOT_SEL_24M << 16) | RK3576_TIMER0_ROOT_SEL_24M
+    );
+  MmioWrite32 (RK3576_CRU_CLKGATE_CON17, RK3576_TIMER0_GATE_BITS << 16);
+
+  //
+  // Channel 0 stopped, interrupt masked and acknowledged.
+  //
+  MmioWrite32 (RK3576_AO_TIMER_CH0_BASE + RK3576_TIMER_CONTROL, 0);
+  MmioWrite32 (RK3576_AO_TIMER_CH0_BASE + RK3576_TIMER_INT_STATUS, 1);
+
+  DEBUG ((
+    DEBUG_ERROR,
+    "AcpiPlatform: CPU idle states: core power-down, CSRT always-on timer 0x%x (24 MHz), CLKSEL71 0x%08x GATE17 0x%08x\n",
+    RK3576_AO_TIMER_CH0_BASE,
+    MmioRead32 (RK3576_CRU_CLKSEL_CON71),
+    MmioRead32 (RK3576_CRU_CLKGATE_CON17)
     ));
 }
 
@@ -736,9 +792,26 @@ AcpiTableCheck (
   }
 
   if ((AcpiHeader->Signature == EFI_ACPI_5_1_GENERIC_TIMER_DESCRIPTION_TABLE_SIGNATURE) &&
-      (PcdGet8 (PcdAcpiCpuIdleStates) != 0))
+      (PcdGet8 (PcdAcpiCpuIdleStates) == 2))
   {
     CpuIdleGtdtAlwaysOn (AcpiHeader);
+  }
+
+  if (AcpiHeader->Signature == EFI_ACPI_6_3_CORE_SYSTEM_RESOURCE_TABLE_SIGNATURE) {
+    if (PcdGet8 (PcdAcpiCpuIdleStates) != 1) {
+      DEBUG ((DEBUG_INFO, "AcpiPlatform: CPU idle states not \"Core power-down\", CSRT always-on timer not installed\n"));
+      return FALSE;
+    }
+
+    CpuIdleAlwaysOnTimerClockInit ();
+  }
+
+  if ((AcpiHeader->Signature == EFI_ACPI_6_3_FIXED_ACPI_DESCRIPTION_TABLE_SIGNATURE) &&
+      (PcdGet8 (PcdAcpiS0LowPowerIdle) != 0) &&
+      (AcpiHeader->Length >= sizeof (EFI_ACPI_6_3_FIXED_ACPI_DESCRIPTION_TABLE)))
+  {
+    ((EFI_ACPI_6_3_FIXED_ACPI_DESCRIPTION_TABLE *)AcpiHeader)->Flags |= EFI_ACPI_6_3_LOW_POWER_S0_IDLE_CAPABLE;
+    DEBUG ((DEBUG_ERROR, "AcpiPlatform: Modern Standby on: FADT LOW_POWER_S0_IDLE_CAPABLE set\n"));
   }
 
   if (AcpiHeader->Signature == EFI_ACPI_3_0_WATCHDOG_ACTION_TABLE_SIGNATURE) {

@@ -80,10 +80,22 @@
   #
   # CPU idle states: the setup option (PcdAcpiCpuIdleStates, default
   # PcdAcpiCpuIdleStatesDefault) picks which _LPI SSDT RK3576AcpiPlatformDxe
-  # installs: AcpiTables/CpuIdle.asl ("RKLPI", WFI and core power-down) when
-  # enabled, AcpiTables/CpuIdleWfi.asl ("RKWFI", WFI only) when disabled.
+  # installs:
+  #   0  AcpiTables/CpuIdleWfi.asl ("RKWFI", WFI only).
+  #   1  AcpiTables/CpuIdle.asl ("RKLPI", WFI and core power-down) plus the
+  #      CSRT always-on timer (AcpiTables/Csrt.aslc) that Windows needs for
+  #      it through the HalExtRk3576Timer HAL extension.
+  #   2  Diagnostic: RKLPI with the GTDT per-core timers marked Always-On
+  #      and no CSRT.  Avoids the 0x5C without the HAL extension, but the
+  #      flag is false: timers on powered-down cores fire late.
   #
   gRK3576TokenSpaceGuid.PcdAcpiCpuIdleStatesDefault|0|UINT8|0x00010900
+  #
+  # Modern Standby: the setup option (PcdAcpiS0LowPowerIdle, default
+  # PcdAcpiS0LowPowerIdleDefault) sets FADT LOW_POWER_S0_IDLE_CAPABLE, which
+  # makes Windows offer S0 low-power idle ("Sleep" as Modern Standby).
+  #
+  gRK3576TokenSpaceGuid.PcdAcpiS0LowPowerIdleDefault|0|UINT8|0x00010906
   #
   # "CPU Maximum Frequency" (RK3576Dxe CpuMaxFreq.c).  Supported makes the
   # setup option visible; set it only on a board whose CPU rails the firmware
@@ -400,6 +412,7 @@
   gRK3576TokenSpaceGuid.PcdFdtCompatMode|0|UINT32|0x00000351
   gRK3576TokenSpaceGuid.PcdAcpiFanControl|0|UINT8|0x00000303
   gRK3576TokenSpaceGuid.PcdAcpiCpuIdleStates|0|UINT8|0x00000900
+  gRK3576TokenSpaceGuid.PcdAcpiS0LowPowerIdle|0|UINT8|0x00000903
   gRK3576TokenSpaceGuid.PcdCpuMaxFreq|0|UINT8|0x00000901
   gRK3576TokenSpaceGuid.PcdGpuRail775|0|UINT8|0x00000902
   gRK3576TokenSpaceGuid.PcdAcpiNpu|0|UINT8|0x00000305

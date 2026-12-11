@@ -1,0 +1,146 @@
+/** @file
+ *
+ *  Core System Resources Table (CSRT): an always-on timer for Windows.
+ *
+ *  Installed only when "CPU Idle States" is set to "Core power-down" in
+ *  setup (PcdAcpiCpuIdleStates == 1); RK3576AcpiPlatformDxe drops it
+ *  otherwise and ungates the timer's clocks when it installs it.
+ *
+ *  Why
+ *  ---
+ *  The core power-down _LPI state in CpuIdle.asl stops the powered-down
+ *  core's generic timer.  Windows' HAL then needs a timer registered with
+ *  TIMER_ALWAYS_ON to deliver the next clock tick.  The GTDT has none (the
+ *  per-core timers are not always-on, and RK3576 has no memory-mapped
+ *  generic timer frame), so Windows 11 22631 bugchecks
+ *  HAL_INITIALIZATION_FAILED (0x5C) 0x113, 0x21, <clock timer>, 0 the first
+ *  time a core enters that state: the HAL's idle path finds its always-on
+ *  timer pointer NULL (ntoskrnl 10.0.22621.5909 arm64, disassembled).
+ *
+ *  An SoC timer can only reach the HAL through a HAL extension.  winload
+ *  loads one for a CSRT resource group whose "VEN_<VendorId>&DEV_<DeviceId>"
+ *  has a HALExtension value under
+ *  HKLM\SYSTEM\CurrentControlSet\Control\OSExtensionDatabase.  The
+ *  HalExtRk3576Timer package writes that value (it installs on the ACPI
+ *  device RKCP0A40 in the CPU idle SSDTs) and its DLL registers the timer
+ *  below with TIMER_ALWAYS_ON.  Without the package installed, this table
+ *  does nothing and the 0x5C remains.
+ *
+ *  The timer
+ *  ---------
+ *  BUSTIMER0 channel 0, the one Linux uses as its broadcast timer for the
+ *  same idle state: rk3576.dtsi timer0, 0x2ACC0000, 0x20 bytes, GIC SPI 45
+ *  (GSI 77), level high, rk3288-timer layout.  Clock: CLK_TIMER0 from
+ *  CLK_TIMER0_ROOT, which RK3576AcpiPlatformDxe switches to xin24m
+ *  (24 MHz).  It is in the BUS power domain, which stays on while cores
+ *  are powered down.  Nothing else uses this channel under Windows, and
+ *  BL31 does not touch it (it uses the secure STIMER).
+ *
+ *  Layout (Microsoft CSRT specification; WDK acpitabl.h)
+ *  -----------------------------------------------------
+ *    CSRT header
+ *    Resource group: VendorId "RKCP", DeviceId 0x0A40, no shared info
+ *      Resource descriptor: type 2 (timer), subtype 0, UID 0
+ *        UINT64 base, UINT32 size, UINT32 GSI, UINT32 Hz, UINT32 flags
+ *  The descriptor body is private to HalExtRk3576Timer.c, which checks its
+ *  length and fields before registering anything.
+ *
+ *  SPDX-License-Identifier: BSD-2-Clause-Patent
+ *
+ **/
+
+#include <IndustryStandard/Acpi.h>
+#include <Library/AcpiLib.h>
+
+#include "AcpiTables.h"
+
+#define CSRT_SIGNATURE_VALUE        SIGNATURE_32 ('C', 'S', 'R', 'T')
+#define CSRT_REVISION_VALUE         0
+
+#define CSRT_RD_TYPE_TIMER          2
+#define CSRT_RD_SUBTYPE_TIMER       0
+
+#define RK3576_AO_TIMER_BASE        0x2ACC0000
+#define RK3576_AO_TIMER_SIZE        0x20
+#define RK3576_AO_TIMER_GSI         (45 + 32)
+#define RK3576_AO_TIMER_HZ          24000000
+
+#pragma pack(push, 1)
+
+typedef struct {
+  UINT32    Length;
+  UINT32    VendorId;
+  UINT32    SubvendorId;
+  UINT16    DeviceId;
+  UINT16    SubdeviceId;
+  UINT16    Revision;
+  UINT16    Instance;
+  UINT32    SharedInfoLength;
+} CSRT_RESOURCE_GROUP_HEADER;
+
+typedef struct {
+  UINT32    Length;
+  UINT16    Type;
+  UINT16    Subtype;
+  UINT32    Uid;
+} CSRT_RESOURCE_DESCRIPTOR_HEADER;
+
+typedef struct {
+  CSRT_RESOURCE_DESCRIPTOR_HEADER    Header;
+  UINT64                             BaseAddress;
+  UINT32                             Size;
+  UINT32                             Gsi;
+  UINT32                             Frequency;
+  UINT32                             Flags;
+} RK_CSRT_TIMER_DESCRIPTOR;
+
+typedef struct {
+  CSRT_RESOURCE_GROUP_HEADER    Header;
+  RK_CSRT_TIMER_DESCRIPTOR      Timer;
+} RK_CSRT_TIMER_GROUP;
+
+typedef struct {
+  EFI_ACPI_DESCRIPTION_HEADER    Header;
+  RK_CSRT_TIMER_GROUP            TimerGroup;
+} RK_CSRT;
+
+#pragma pack(pop)
+
+STATIC RK_CSRT  Csrt = {
+  ACPI_HEADER (
+    CSRT_SIGNATURE_VALUE,
+    RK_CSRT,
+    CSRT_REVISION_VALUE
+    ),
+  {
+    {
+      sizeof (RK_CSRT_TIMER_GROUP),             // Length
+      SIGNATURE_32 ('R', 'K', 'C', 'P'),        // VendorId: VEN_RKCP
+      0,                                        // SubvendorId: none
+      0x0A40,                                   // DeviceId: DEV_0A40
+      0,                                        // SubdeviceId
+      1,                                        // Revision
+      0,                                        // Instance
+      0                                         // SharedInfoLength
+    },
+    {
+      {
+        sizeof (RK_CSRT_TIMER_DESCRIPTOR),      // Length
+        CSRT_RD_TYPE_TIMER,
+        CSRT_RD_SUBTYPE_TIMER,
+        0                                       // UID
+      },
+      RK3576_AO_TIMER_BASE,
+      RK3576_AO_TIMER_SIZE,
+      RK3576_AO_TIMER_GSI,
+      RK3576_AO_TIMER_HZ,
+      0
+    }
+  }
+};
+
+//
+// Reference the table being generated to prevent the optimizer
+// from removing the data structure from the executable
+//
+VOID *CONST  ReferenceAcpiTable = &Csrt;

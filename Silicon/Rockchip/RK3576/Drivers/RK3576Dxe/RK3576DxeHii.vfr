@@ -188,6 +188,11 @@ formset
 
     efivarstore UINT8,
       attribute = EFI_VARIABLE_BOOTSERVICE_ACCESS | EFI_VARIABLE_RUNTIME_ACCESS | EFI_VARIABLE_NON_VOLATILE,
+      name  = AcpiS0LowPowerIdle,
+      guid  = RK3576DXE_FORMSET_GUID;
+
+    efivarstore UINT8,
+      attribute = EFI_VARIABLE_BOOTSERVICE_ACCESS | EFI_VARIABLE_RUNTIME_ACCESS | EFI_VARIABLE_NON_VOLATILE,
       name  = AcpiNpu,
       guid  = RK3576DXE_FORMSET_GUID;
 
@@ -566,6 +571,16 @@ formset
             help        = STRING_TOKEN(STR_ACPI_CPU_IDLE_STATES_HELP),
             flags       = NUMERIC_SIZE_1 | INTERACTIVE | RESET_REQUIRED,
             default     = FixedPcdGet8 (PcdAcpiCpuIdleStatesDefault),
+            option text = STRING_TOKEN(STR_DISABLED), value = 0, flags = 0;
+            option text = STRING_TOKEN(STR_ACPI_CPU_IDLE_STATES_PWRDN),      value = 1, flags = 0;
+            option text = STRING_TOKEN(STR_ACPI_CPU_IDLE_STATES_DIAG_GTDT),  value = 2, flags = 0;
+          endoneof;
+
+          oneof varid = AcpiS0LowPowerIdle,
+            prompt      = STRING_TOKEN(STR_ACPI_S0_LOW_POWER_IDLE_PROMPT),
+            help        = STRING_TOKEN(STR_ACPI_S0_LOW_POWER_IDLE_HELP),
+            flags       = NUMERIC_SIZE_1 | INTERACTIVE | RESET_REQUIRED,
+            default     = FixedPcdGet8 (PcdAcpiS0LowPowerIdleDefault),
             option text = STRING_TOKEN(STR_DISABLED), value = 0, flags = 0;
             option text = STRING_TOKEN(STR_ENABLED),  value = 1, flags = 0;
           endoneof;

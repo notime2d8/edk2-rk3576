@@ -74,6 +74,7 @@
   gRK3576TokenSpaceGuid.PcdAcpiPcieEcamCompatMode
   gRK3576TokenSpaceGuid.PcdAcpiFanControl
   gRK3576TokenSpaceGuid.PcdAcpiCpuIdleStates
+  gRK3576TokenSpaceGuid.PcdAcpiS0LowPowerIdle
   gRK3576TokenSpaceGuid.PcdAcpiNpu
   gRK3576TokenSpaceGuid.PcdAcpiVdec
   gRK3576TokenSpaceGuid.PcdAcpiSdioWifi

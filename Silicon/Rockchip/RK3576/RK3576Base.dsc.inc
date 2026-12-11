@@ -473,14 +473,20 @@
   #
   # CPU idle states (setup option, backs PcdAcpiCpuIdleStates below): off,
   # which installs the WFI-only _LPI table (AcpiTables/CpuIdleWfi.asl) that
-  # Windows needs for a sane "% Processor Utility".  On adds core power-down
-  # through PSCI CPU_SUSPEND (AcpiTables/CpuIdle.asl, "RKLPI"), and that
-  # does not boot Windows: on 2026-11-26 Windows 11 23H2 bugchecked at boot
-  # with HAL_INITIALIZATION_FAILED (0x5C) 0x113, 0x21, 0xFFFFF79C0001C1F8, 0
-  # on the TaishanPi 3M and on the ROCK 4D (CpuIdle.asl has the details).
-  # Keep it off until RKLPI is fixed.
+  # Windows needs for a sane "% Processor Utility".  "Core power-down" (1)
+  # adds core power-down through PSCI CPU_SUSPEND (AcpiTables/CpuIdle.asl,
+  # "RKLPI") and the CSRT always-on timer (AcpiTables/Csrt.aslc).  Without
+  # the HalExtRk3576Timer HAL extension installed in Windows, Windows still
+  # bugchecks with HAL_INITIALIZATION_FAILED (0x5C) 0x113, 0x21: its idle
+  # path needs an always-on timer and finds none (CpuIdle.asl has the
+  # details).  Keep it off until the extension is installed.
   #
   gRK3576TokenSpaceGuid.PcdAcpiCpuIdleStatesDefault|0
+  #
+  # Modern Standby (setup option, backs PcdAcpiS0LowPowerIdle below): off.
+  # On sets FADT LOW_POWER_S0_IDLE_CAPABLE.
+  #
+  gRK3576TokenSpaceGuid.PcdAcpiS0LowPowerIdleDefault|0
   #
   # CPU maximum frequency (setup option, backs PcdCpuMaxFreq below): hidden
   # unless a board sets PcdCpuMaxFreqSupported, and the default rates when
@@ -644,6 +650,7 @@
   gRK3576TokenSpaceGuid.PcdAcpiPcieEcamCompatMode|L"AcpiPcieEcamCompatMode"|gRK3576DxeFormSetGuid|0x0|gRK3576TokenSpaceGuid.PcdAcpiPcieEcamCompatModeDefault
   gRK3576TokenSpaceGuid.PcdAcpiFanControl|L"AcpiFanControl"|gRK3576DxeFormSetGuid|0x0|gRK3576TokenSpaceGuid.PcdAcpiFanControlDefault
   gRK3576TokenSpaceGuid.PcdAcpiCpuIdleStates|L"AcpiCpuIdleStates"|gRK3576DxeFormSetGuid|0x0|gRK3576TokenSpaceGuid.PcdAcpiCpuIdleStatesDefault
+  gRK3576TokenSpaceGuid.PcdAcpiS0LowPowerIdle|L"AcpiS0LowPowerIdle"|gRK3576DxeFormSetGuid|0x0|gRK3576TokenSpaceGuid.PcdAcpiS0LowPowerIdleDefault
 
   #
   # CPU

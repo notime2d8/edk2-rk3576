@@ -3,47 +3,51 @@
  *  Secondary System Description Table (SSDT): CPU idle states (_LPI) for the
  *  eight RK3576 cores, entered through PSCI CPU_SUSPEND.
  *
- *  Installed only when "CPU Idle States" is enabled in setup
- *  (PcdAcpiCpuIdleStates, off by default): RK3576AcpiPlatformDxe skips any
- *  SSDT with OEM table ID "RKLPI" otherwise and installs CpuIdleWfi.asl
- *  ("RKWFI") in its place, which has state 0 below and nothing else.
+ *  Installed only when "CPU Idle States" is set to "Core power-down" (1) or
+ *  the GTDT diagnostic (2) in setup (PcdAcpiCpuIdleStates, off by default):
+ *  RK3576AcpiPlatformDxe skips any SSDT with OEM table ID "RKLPI" otherwise
+ *  and installs CpuIdleWfi.asl ("RKWFI") in its place, which has state 0
+ *  below and nothing else.
  *
- *  Windows: bugcheck 0x5C
- *  ----------------------
- *  With this table Windows 11 23H2 does not boot.  2026-11-26, TaishanPi 3M
- *  (option set to Enabled by hand) and ROCK 4D (empty variable store, when
- *  the default was briefly on): HAL_INITIALIZATION_FAILED (0x5C), parameters
- *  0x113, 0x21, 0xFFFFF79C0001C1F8, 0.  The same boot with CpuIdleWfi.asl
- *  (state 0 only) works, so it is state 1.
+ *  Windows: bugcheck 0x5C (cause found)
+ *  ------------------------------------
+ *  With this table alone Windows 11 23H2 does not boot: 2026-11-26, TaishanPi
+ *  3M and ROCK 4D, HAL_INITIALIZATION_FAILED (0x5C), parameters 0x113,
+ *  0x21, 0xFFFFF79C0001C1F8, 0.  The same boot with CpuIdleWfi.asl works.
  *
- *  Microsoft does not document the 0x5C parameters.  What state 1 has that
- *  state 0 does not, and what Windows could object to:
+ *  The cause, from ntoskrnl 10.0.22621.5909 arm64 (the HAL is in the
+ *  kernel on arm64):
  *
- *    - Arch Context Lost Flags bit 0 (core context lost).  Windows has to
- *      assume that the core's generic timer stops in such a state (it does
- *      here, mainline's local-timer-stop), and then needs a timer that keeps
- *      running to wake the core.  This firmware's GTDT has none: no platform
- *      (memory-mapped) GT block, PlatformTimerCount 0, and no Always-On flag
- *      on the per-core timers.  The HAL selects its timers early, before any
- *      driver; a state it cannot serve with any timer is a plausible reason
- *      for a 0x5C.  This is the likeliest cause, not a confirmed one, and
- *      not something an _LPI value can fix: the timer really stops.
- *    - The FFH address 0x00010000: the PSCI power_state in the original
- *      format, power down at level 0, state ID 0, which is what this BL31
- *      accepts (rockchip_validate_power_state wants state ID 0) and what
- *      Linux passes.  A format problem would fail the PSCI call, not HAL
- *      init.
- *    - Latency and residency are ordinary values, and the missing residency
- *      and usage counters, the _OSC and the missing processor container
- *      _LPI are the same in CpuIdleWfi.asl, which boots.
+ *    - HalProcessorIdle's prepare step, for an idle state the processor
+ *      driver did not mark as keeping the clock timer, checks the clock
+ *      timer's capabilities.  The clock timer is the per-core generic timer,
+ *      registered with TIMER_PER_PROCESSOR and, because the GTDT does not
+ *      mark it Always-On, without TIMER_ALWAYS_ON (nthalext.h 0x8000).
+ *    - It then hands the next tick to the HAL's always-on timer.  The HAL
+ *      looks for one at timer role selection (TIMER_ALWAYS_ON plus one-shot,
+ *      periodic or pseudo-periodic, not idle- or performance-state
+ *      variant).  This firmware gave it no candidate: no GTDT platform
+ *      timer, no CSRT.
+ *    - With that pointer NULL it calls KeBugCheckEx (0x5C, 0x113, 0x21,
+ *      <clock timer>, 0).  Parameter 3 is the clock timer's HAL object.
  *
- *  The untested experiment that follows from the first point is in
- *  RK3576AcpiPlatformDxe.c (CpuIdleGtdtAlwaysOn): with this table only,
- *  mark the per-core timers Always-On in the GTDT.  If 0x5C goes away, that
- *  was the check; but the flag is then not true, and a core sleeping with a
- *  pending timer would wake late.  A real fix needs a timer that runs
- *  through core power-down and that Windows can use; RK3576's Rockchip
- *  timers (0x2acc0000) are not a GT block.
+ *  State 1 is the first state that loses core context, so it is the first
+ *  that takes this path.  The fix is a real always-on timer, not a
+ *  different _LPI value: the core's timer really stops.
+ *
+ *    - Csrt.aslc publishes BUSTIMER0 channel 0 (0x2ACC0000, GSI 77, 24 MHz),
+ *      the timer Linux uses for the same purpose, in a CSRT resource group
+ *      VEN_RKCP&DEV_0A40.  Installed with this table only for setting 1.
+ *    - The HalExtRk3576Timer HAL extension (Windows package, installed on
+ *      \_SB.ATMR, ACPI\RKCP0A40, below) registers it with TIMER_ALWAYS_ON.
+ *      winload loads it through the OSExtensionDatabase entry its INF
+ *      writes.  Install the package before turning this option on.
+ *
+ *  Setting 2 keeps the old experiment as a diagnostic: the GTDT per-core
+ *  timers are marked Always-On (RK3576AcpiPlatformDxe.c,
+ *  CpuIdleGtdtAlwaysOn) and the CSRT is left out.  That avoids the bugcheck
+ *  without the HAL extension, but the flag is false: a core sleeping with
+ *  a pending timer wakes late.
  *
  *  The states
  *  ----------
@@ -65,7 +69,21 @@
  *                   cpu-idle-states.  Wake latency is entry + exit, the way
  *                   Linux's dt_idle_states.c turns the two into one.
  *
- *  What BL31 does with them (TF-A v2.14, plat/rockchip):
+ *  What BL31 does with them (TF-A v2.14, plat/rockchip).  Checked against
+ *  the BL31 scripts/package.sh actually packages, binaries/bl31.elf
+ *  "v2.14.0(release):de38734", built Apr 19 2026, by disassembly:
+ *    - psci_cpu_suspend() rejects any power_state bit outside 0x0301FFFF
+ *      (the original format: state ID 15:0, type 16, level 25:24); OSI mode
+ *      is not built in, so the platform-coordinated _LPI here is right.
+ *    - rockchip_validate_power_state(): level 3 is invalid; a standby
+ *      (type 0) state is valid only at level 0 and is rockchip_cpu_standby,
+ *      a plain WFI at EL3, no deeper than state 0; a power-down state sets
+ *      every level up to the requested one to OFF and the rest to
+ *      retention; the state ID must be 0.
+ *    - rockchip_pwr_domain_suspend() with only the core OFF disables the
+ *      GICv2 CPU interface and calls cpus_power_domain_off() (WFI-triggered
+ *      PMU power-down).  A cluster OFF (0x01010000) is accepted but nothing
+ *      powers the cluster down, so no cluster state is offered.
  *    - common/plat_pm.c rockchip_validate_power_state() takes the original
  *      (not extended) power_state format and wants state ID 0.  Power down
  *      at level 0 asks for the core OFF and the cluster and system in
@@ -95,12 +113,10 @@
  *  The core's generic timer stops while the core is powered down
  *  (local-timer-stop above; Linux on arm64 treats core-context-lost the same
  *  way, arch_get_idle_state_flags()).  The GTDT does not mark the per-core
- *  timers always-on and RK3576 has no memory-mapped generic timer frame an
- *  OS could use instead (Linux uses the Rockchip timer at 0x2acc0000 for
- *  that, which ACPI cannot describe).  How Windows handles a timer-stopping
- *  state without one has not been observed on this hardware: that is the
- *  first thing to look at if a boot with this table hangs or its clock runs
- *  slow.
+ *  timers always-on and RK3576 has no memory-mapped generic timer frame.
+ *  Linux uses the Rockchip timer at 0x2acc0000 as its broadcast timer;
+ *  Windows gets the same timer through Csrt.aslc and the HalExtRk3576Timer
+ *  HAL extension (see "Windows: bugcheck 0x5C" above).
  *
  *  _OSC
  *  ----
@@ -163,6 +179,20 @@ DefinitionBlock ("CpuIdle.aml", "SSDT", 2, "RKCP  ", "RKLPI   ", 1)
 
       STS0 |= 0x06              // unrecognized UUID
       Return (Arg3)
+    }
+
+    //
+    // Install target for the HalExtRk3576Timer package (ACPI\RKCP0A40), the
+    // HAL extension that registers the CSRT always-on timer (Csrt.aslc).  It
+    // has no resources; the package only writes the OSExtensionDatabase
+    // entry winload reads.  Present in both CPU idle SSDTs so the package
+    // can be installed while the option is still off.
+    //
+    Device (ATMR)
+    {
+      Name (_HID, "RKCP0A40")
+      Name (_UID, Zero)
+      Method (_STA, 0, NotSerialized) { Return (0x0F) }
     }
 
     Scope (PKG0)
