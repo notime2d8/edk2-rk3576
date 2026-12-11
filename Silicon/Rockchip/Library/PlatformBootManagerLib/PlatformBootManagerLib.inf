@@ -83,6 +83,7 @@
   gEfiMdeModulePkgTokenSpaceGuid.PcdBootDiscoveryPolicy
   gRockchipTokenSpaceGuid.PcdDefaultBootOs
   gRockchipTokenSpaceGuid.PcdOsPickerTimeout
+  gRK3576TokenSpaceGuid.PcdCPUBClusterClockHz
 
 [Guids]
   gEfiGlobalVariableGuid
@@ -109,6 +110,7 @@
   gEfiIfrTianoGuid
   gEfiIfrFrontPageGuid                  ## formset class: listed on the front page
   gEfiIfrBootMaintenanceGuid            ## formset class: listed in Boot Maintenance Manager
+  gEfiConsoleInDeviceGuid
 
 [Protocols]
   gEdkiiNonDiscoverableDeviceProtocolGuid
@@ -129,4 +131,5 @@
   gEsrtManagementProtocolGuid
   gEfiSmbiosProtocolGuid
   gPlatformBootManagerProtocolGuid
+  gRockchipChargeScreenProtocolGuid
   gOhciDeviceProtocolGuid

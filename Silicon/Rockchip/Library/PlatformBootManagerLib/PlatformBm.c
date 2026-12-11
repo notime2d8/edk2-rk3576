@@ -38,6 +38,7 @@
 #include <Protocol/PciIo.h>
 #include <Protocol/PciRootBridgeIo.h>
 #include <Protocol/PlatformBootManager.h>
+#include <Protocol/RockchipChargeScreen.h>
 #include <Protocol/SimpleTextIn.h>
 #include <Guid/BootDiscoveryPolicy.h>
 #include <Guid/EventGroup.h>
@@ -1184,6 +1185,22 @@ PlatformSyncArmbianOnceOption (
 //
 
 /**
+  Run the board's charge screen, if it has one.
+**/
+STATIC
+VOID
+PlatformRunChargeScreen (
+  VOID
+  )
+{
+  ROCKCHIP_CHARGE_SCREEN_PROTOCOL  *ChargeScreen;
+
+  if (!EFI_ERROR (gBS->LocateProtocol (&gRockchipChargeScreenProtocolGuid, NULL, (VOID **)&ChargeScreen))) {
+    ChargeScreen->Run (ChargeScreen);
+  }
+}
+
+/**
   Do the platform init, can be customized by OEM/IBV
   Possible things that can be done in PlatformBootManagerBeforeConsole:
   > Update console variable: 1. include hot-plug devices;
@@ -1210,6 +1227,14 @@ PlatformBootManagerBeforeConsole (
   // Dispatch deferred images after EndOfDxe event.
   //
   EfiBootManagerDispatchDeferredImages ();
+
+  //
+  // A board's off-mode charge screen (RockchipChargeScreen.h): when a
+  // charger started the board, it charges here and comes back only when
+  // the OS is to start.  Before USB and the consoles are connected, so a
+  // charge-only start does not spend power on them.
+  //
+  PlatformRunChargeScreen ();
 
   //
   // Add the hardcoded short-form USB keyboard device path to ConIn.
@@ -1604,6 +1629,103 @@ PlatformDemoteNetworkBootOptions (
   > Dispatch additional option roms
   > Special boot: e.g.: USB boot, enter UI
 **/
+//
+// Rk806BootRecord (Rk806I2cPowerOffDxe): only what is read here.
+//
+#define RK806_RECORD_NAME       L"Rk806BootRecord"
+#define RK806_RECORD_SIGNATURE  SIGNATURE_32 ('R', '8', '0', '6')
+#define RK806_RECORD_SIZE       12
+#define RK806_RECORD_OVERHEAT   BIT7
+#define OVERHEAT_NOTICE_S       10
+
+STATIC EFI_GUID  mRk806RecordGuid = {
+  0xc5f2121d, 0xb3c8, 0x45fe, { 0x95, 0xab, 0x6e, 0xea, 0x14, 0x1e, 0x45, 0x7f }
+};
+
+STATIC CONST CHAR16  *mOverheatText[] = {
+  L"The system overheated.",
+  L"",
+  L"Its thermal protection restarted it. It will now switch off",
+  L"instead of starting again while it is still hot.",
+  L"",
+  L"Let it cool down, then press the power button."
+};
+
+/**
+  After a reset by the thermal shutdown (Rk806I2cPowerOffDxe says so in
+  Rk806BootRecord): say on the screen what happened and switch the board
+  off instead of starting the OS.  Returns if that was not the case, or if
+  the board is still on after the shutdown call.
+**/
+STATIC
+VOID
+PlatformOverheatNotice (
+  VOID
+  )
+{
+  EFI_SIMPLE_TEXT_OUTPUT_PROTOCOL  *Out;
+  UINT8                            Record[RK806_RECORD_SIZE];
+  UINTN                            Size;
+  UINTN                            Columns;
+  UINTN                            Rows;
+  UINTN                            Width;
+  UINTN                            Column;
+  UINTN                            Row;
+  UINTN                            Index;
+  UINTN                            Seconds;
+  CHAR16                           Line[80];
+
+  Size = sizeof (Record);
+  if (EFI_ERROR (gRT->GetVariable (RK806_RECORD_NAME, &mRk806RecordGuid, NULL, &Size, Record)) ||
+      (Size != sizeof (Record)) ||
+      (ReadUnaligned32 ((UINT32 *)Record) != RK806_RECORD_SIGNATURE) ||
+      ((Record[4] & RK806_RECORD_OVERHEAT) == 0))
+  {
+    return;
+  }
+
+  DEBUG ((DEBUG_ERROR, "PlatformBm: the last reset was the thermal shutdown, switching off\n"));
+
+  Out = gST->ConOut;
+  if (Out != NULL) {
+    Width = 0;
+    for (Index = 0; Index < ARRAY_SIZE (mOverheatText); Index++) {
+      Width = MAX (Width, StrLen (mOverheatText[Index]));
+    }
+
+    if (EFI_ERROR (Out->QueryMode (Out, (UINTN)Out->Mode->Mode, &Columns, &Rows))) {
+      Columns = 80;
+      Rows    = 25;
+    }
+
+    Column = (Columns > Width) ? (Columns - Width) / 2 : 0;
+    Row    = (Rows > ARRAY_SIZE (mOverheatText) + 2) ? (Rows - ARRAY_SIZE (mOverheatText) - 2) / 2 : 0;
+
+    Out->EnableCursor (Out, FALSE);
+    Out->SetAttribute (Out, EFI_TEXT_ATTR (EFI_LIGHTGRAY, EFI_BLACK));
+    Out->ClearScreen (Out);
+    for (Index = 0; Index < ARRAY_SIZE (mOverheatText); Index++) {
+      Out->SetAttribute (Out, EFI_TEXT_ATTR ((Index == 0) ? EFI_LIGHTRED : EFI_LIGHTGRAY, EFI_BLACK));
+      Out->SetCursorPosition (Out, Column, Row + Index);
+      Out->OutputString (Out, (CHAR16 *)mOverheatText[Index]);
+    }
+
+    Out->SetAttribute (Out, EFI_TEXT_ATTR (EFI_LIGHTGRAY, EFI_BLACK));
+    for (Seconds = OVERHEAT_NOTICE_S; Seconds > 0; Seconds--) {
+      UnicodeSPrint (Line, sizeof (Line), L"Switching off in %2u s", (UINT32)Seconds);
+      Out->SetCursorPosition (Out, Column, Row + ARRAY_SIZE (mOverheatText) + 1);
+      Out->OutputString (Out, Line);
+      gBS->Stall (1000 * 1000);
+    }
+  }
+
+  gRT->ResetSystem (EfiResetShutdown, EFI_SUCCESS, 0, NULL);
+  DEBUG ((DEBUG_ERROR, "PlatformBm: still on after the overheat shutdown, starting as usual\n"));
+  if (Out != NULL) {
+    Out->ClearScreen (Out);
+  }
+}
+
 VOID
 EFIAPI
 PlatformBootManagerAfterConsole (
@@ -1619,6 +1741,12 @@ PlatformBootManagerAfterConsole (
   EfiEventGroupSignal (&gRockchipEventPlatformBmAfterConsoleGuid);
 
   FirmwareVerLength = StrLen (PcdGetPtr (PcdFirmwareVersionString));
+
+  //
+  // Reset by the thermal shutdown: say so and switch off.  Before anything
+  // else that waits or draws.
+  //
+  PlatformOverheatNotice ();
 
   //
   // First boot with a screen, on a board that offers Max: ask once which
