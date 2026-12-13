@@ -44,10 +44,13 @@
 // VCELL through CURRENT, read as one block: VCELL at 0, SOC at 2, TEMP at 4,
 // MODE at 6 and CURRENT at 12.
 #define CW2217_BLOCK_BYTES   14
-// The Vita Pro sense resistor is 2 mOhm (cw,user_rsense = 2000 in its
-// device tree): mA = raw * 1600 / 2000 for the CW2217.
-#define CW2217_CURRENT_MUL   4
-#define CW2217_CURRENT_DIV   5
+// mA = raw * 1600 / Rsense (uOhm) for the CW2217. The vendor device tree says
+// 2000 (cw,user_rsense), but that read 1.25x high against a USB power meter
+// (December 12, 2026: input 4.7 W at a 2.0 W trickle, 17.1 W at a 16.1 W fast
+// charge as the gauge put it; 1.22-1.34 for 93-85 % charger efficiency): the
+// board's resistor is 2.5 mOhm, mA = raw * 1600 / 2500.
+#define CW2217_CURRENT_MUL   16
+#define CW2217_CURRENT_DIV   25
 // The chip ID, the ready state, cycle count and health are read on every
 // this-many-th call, and after any failure.
 #define CW2217_VERIFY_EVERY  30
