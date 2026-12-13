@@ -48,6 +48,9 @@ InitializeDisplayVariables (
   DISPLAY_MODE_PRESET_VARSTORE_DATA          ModePreset;
   DISPLAY_MODE                               ModeCustom;
   DISPLAY_CONNECTORS_PRIORITY_VARSTORE_DATA  ConnectorsPriority;
+  DISPLAY_CONNECTORS_PRIORITY_VARSTORE_DATA  StoredPriority;
+  UINTN                                      Slot;
+  UINTN                                      Filled;
 
   Connectors      = PcdGetPtr (PcdDisplayConnectors);
   ConnectorsCount = PcdGetSize (PcdDisplayConnectors) / sizeof (*Connectors);
@@ -103,60 +106,17 @@ InitializeDisplayVariables (
                              &Size,
                              &ModePreset
                              ) : EFI_NOT_FOUND;
-    if (EFI_ERROR (Status) ||
-        (ModePreset.Preset == DISPLAY_MODE_NATIVE &&
-         ((DISPLAY_MODE_PRESET_VARSTORE_DATA *)PcdData)->Preset != DISPLAY_MODE_NATIVE) ||
-        /*
-         * Reverse migration: firmware default changed TO NATIVE (e.g. after the
-         * ROPLL_TMDS_CONFIG table was extended to cover QHD bit rates). If the
-         * NVRAM still holds a specific numeric preset that was written by a
-         * previous firmware version (not by the user), override it with NATIVE so
-         * the board automatically uses the monitor's preferred resolution.
-         * Users who deliberately chose a specific preset via the HII menu will
-         * have their selection preserved by re-selecting it after the reset.
-         */
-        (((DISPLAY_MODE_PRESET_VARSTORE_DATA *)PcdData)->Preset == DISPLAY_MODE_NATIVE &&
-         ModePreset.Preset != DISPLAY_MODE_NATIVE))
-    {
-      //
-      // Seed the PCD with the firmware's FixedAtBuild default when:
-      //  (a) No NVRAM variable exists yet (first boot or after NVRAM clear), OR
-      //  (b) NVRAM has NATIVE but the firmware default has been changed to a
-      //      specific mode (e.g. 1080p60). This migrates boards where the old
-      //      default was NATIVE to the new board-specific default without
-      //      requiring manual NVRAM clearing. Users who explicitly chose a
-      //      non-NATIVE preset keep their selection.
-      //
+    //
+    // Seed the default only when nothing usable is stored.  A stored mode is
+    // the user's choice (from setup or from the OS) and is kept, whatever the
+    // firmware default is: an earlier "migration" here rewrote every mode
+    // that differed from the default, so on boards whose default is Native
+    // no other mode survived a restart.
+    //
+    if (EFI_ERROR (Status) || (Size != sizeof (ModePreset))) {
       Size   = sizeof (ModePreset);
       Status = PcdSetPtrS (PcdDisplayModePreset, &Size, PcdData);
-      DEBUG ((
-        DEBUG_INFO,
-        "RK3576Dxe: DisplayModePreset migration: old Preset=0x%x → default 0x%x (PcdSetPtrS=%r)\n",
-        ModePreset.Preset,
-        ((DISPLAY_MODE_PRESET_VARSTORE_DATA *)PcdData)->Preset,
-        Status
-        ));
-      //
-      // Also write the EFI variable directly.  PcdSetPtrS may fail silently in
-      // RELEASE builds; the direct SetVariable ensures the change is persisted.
-      // After the write, trigger a warm reset so that PcdDxe re-initialises its
-      // in-memory cache from the updated NV on the very next boot.  Without the
-      // reset LcdGraphicsOutputDxe would still see the stale cached value on
-      // this boot.  The one extra reboot only occurs once after firmware update.
-      //
-      Size   = sizeof (ModePreset);
-      Status = gRT->SetVariable (
-                      L"DisplayModePreset",
-                      &gRK3576DxeFormSetGuid,
-                      EFI_VARIABLE_NON_VOLATILE | EFI_VARIABLE_BOOTSERVICE_ACCESS | EFI_VARIABLE_RUNTIME_ACCESS,
-                      Size,
-                      PcdData
-                      );
-      DEBUG ((
-        DEBUG_INFO,
-        "RK3576Dxe: DisplayModePreset NV update → %r; skipping reset (PcdSetPtrS already updated cache)\n",
-        Status
-        ));
+      ASSERT_EFI_ERROR (Status);
     }
   }
 
@@ -190,47 +150,64 @@ InitializeDisplayVariables (
   }
 
   //
-  // DisplayConnectorsPriority: seed from board connector list on first boot.
+  // DisplayConnectorsPriority: GOP looks only at the first ConnectorsCount
+  // slots, so those must hold every active connector.  Keep the stored order
+  // (from setup or from the OS) and repair it instead of replacing it: drop
+  // values that are not active connectors or repeat, then add any active
+  // connector still missing, in board order.  The variable is written only
+  // when that changes it, so a valid choice survives every start.
   //
-  Size   = sizeof (ConnectorsPriority);
+  ZeroMem (&StoredPriority, sizeof (StoredPriority));
+  Size   = sizeof (StoredPriority);
   Status = !Reset ? gRT->GetVariable (
                            L"DisplayConnectorsPriority",
                            &gRK3576DxeFormSetGuid,
                            NULL,
                            &Size,
-                           &ConnectorsPriority
+                           &StoredPriority
                            ) : EFI_NOT_FOUND;
-  // GOP only looks at the first ConnectorsCount slots. A saved order
-  // from a build with more outputs can leave an active connector outside
-  // that prefix, even though the connector is still in the saved variable.
-  //
-  if (!EFI_ERROR (Status) && (Size != sizeof (ConnectorsPriority))) {
-    Status = EFI_BAD_BUFFER_SIZE;
+  if (EFI_ERROR (Status)) {
+    Size = 0;
   }
 
-  if (!EFI_ERROR (Status)) {
-    for (Index = 0; Index < ConnectorsCount; Index++) {
-      UINTN  Slot;
+  ZeroMem (&ConnectorsPriority, sizeof (ConnectorsPriority));
+  Filled = 0;
+  for (Slot = 0; Slot < Size / sizeof (UINT32); Slot++) {
+    UINT32  Value;
 
-      for (Slot = 0; Slot < ConnectorsCount; Slot++) {
-        if (ConnectorsPriority.Order[Slot] == Connectors[Index]) {
-          break;
-        }
-      }
+    Value = StoredPriority.Order[Slot];
+    if (((Value & ConnectorsMask) == 0) || ((Value & (Value - 1)) != 0)) {
+      continue;
+    }
 
-      if (Slot == ConnectorsCount) {
-        DEBUG ((DEBUG_INFO, "Display: active connector 0x%x is missing from the saved priority slots, seeding again\n", Connectors[Index]));
-        Status = EFI_NOT_FOUND;
+    for (Index = 0; Index < Filled; Index++) {
+      if (ConnectorsPriority.Order[Index] == Value) {
         break;
       }
     }
+
+    if (Index == Filled) {
+      ConnectorsPriority.Order[Filled++] = Value;
+    }
   }
 
-  if (EFI_ERROR (Status)) {
-    Size = sizeof (ConnectorsPriority);
-    ZeroMem (&ConnectorsPriority, sizeof (ConnectorsPriority));
-    CopyMem (&ConnectorsPriority.Order, Connectors, ConnectorsCount * sizeof (*Connectors));
+  for (Index = 0; Index < ConnectorsCount; Index++) {
+    for (Slot = 0; Slot < Filled; Slot++) {
+      if (ConnectorsPriority.Order[Slot] == Connectors[Index]) {
+        break;
+      }
+    }
 
+    if (Slot == Filled) {
+      ConnectorsPriority.Order[Filled++] = Connectors[Index];
+    }
+  }
+
+  if ((Size != sizeof (ConnectorsPriority)) ||
+      (CompareMem (&ConnectorsPriority, &StoredPriority, sizeof (ConnectorsPriority)) != 0))
+  {
+    DEBUG ((DEBUG_INFO, "Display: output priority stored as %u byte(s), repaired\n", (UINT32)Size));
+    Size   = sizeof (ConnectorsPriority);
     Status = PcdSetPtrS (PcdDisplayConnectorsPriority, &Size, &ConnectorsPriority);
     ASSERT_EFI_ERROR (Status);
   }
