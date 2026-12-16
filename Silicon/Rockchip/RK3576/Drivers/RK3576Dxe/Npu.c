@@ -3,11 +3,12 @@
  *  Power up the NPU (RKNN, two cores) for an OS driver that has no clock,
  *  regulator or power-domain framework (Windows, woa-rk3576-npu).
  *
- *  On by default.  Runs only when "NPU (experimental)" is enabled in setup
+ *  Runs only when "NPU (experimental)" is enabled in setup
  *  (PcdAcpiNpu), the firmware hands the OS ACPI tables, and the board names
- *  the I2C bus of its RK806 (PcdRk806I2cBase).  With any of those missing
- *  nothing in here touches the hardware, and RK3576AcpiPlatformDxe does not
- *  install the NPU's SSDT (Npu.asl) either.
+ *  the I2C bus of its RK806 (PcdRk806I2cBase).  Otherwise
+ *  RK3576AcpiPlatformDxe does not install the NPU's SSDT (Npu.asl); with the
+ *  option off in ACPI mode RK3576NpuPowerOff () also cuts the domains, the
+ *  clocks and the rail.
  *
  *  The order is the one Linux uses: the rail, then the domains parent first,
  *  then the block.
@@ -77,8 +78,6 @@
  *  Linux is unaffected apart from the rail: genpd finds the domains on and
  *  takes over, as it does for the ones U-Boot leaves on, and the 800 mV
  *  stays (the regulator core does not move a voltage inside the DT range).
- *
- *  THIS FILE HAS NOT BEEN RUN ON HARDWARE.
  *
  *  Copyright (c) 2026, gahingwoo <gahing@gahingwoo.com>
  *
@@ -632,4 +631,94 @@ RK3576NpuPowerOn (
   /* Safe to touch the block only now.  Reads only. */
   NpuLogCore (NPU_CORE0_BASE, 0);
   NpuLogCore (NPU_CORE1_BASE, 1);
+}
+
+/* The reverse of NpuDomainOn: bus idle requested, then the power switch. */
+STATIC
+BOOLEAN
+NpuDomainOff (
+  IN CONST NPU_DOMAIN  *Pd
+  )
+{
+  BOOLEAN  Ok;
+
+  if ((MmioRead32 (PMU_REPAIR0) & Pd->RepairBit) == 0) {
+    return TRUE;
+  }
+
+  MmioWrite32 (PMU_CLK_UNGATE, (Pd->UngateBits << 16) | Pd->UngateBits);
+  MmioWrite32 (PMU_REQ0, (Pd->IdleBits << 16) | Pd->IdleBits);
+  Ok = PollBits (PMU_ACK0, Pd->IdleBits, Pd->IdleBits) &&
+       PollBits (PMU_IDLE0, Pd->IdleBits, Pd->IdleBits);
+  if (Ok) {
+    MmioWrite32 (PMU_PWR_CON1, (Pd->PwrBit << 16) | Pd->PwrBit);
+    Ok = PollBits (PMU_REPAIR0, Pd->RepairBit, 0);
+  } else {
+    MmioWrite32 (PMU_REQ0, (Pd->IdleBits << 16) | 0);
+  }
+
+  MmioWrite32 (PMU_CLK_UNGATE, (Pd->UngateBits << 16) | 0);
+  return Ok;
+}
+
+/*
+ * The NPU is switched off in setup: domains off, children first, then the
+ * clocks, then BUCK2, which feeds nothing else.  The RK806 switches BUCK2 on
+ * by itself at power-on.  A step that does not read back as done ends it
+ * there, so the rail never goes away under a running domain.
+ *
+ * Returns the steps done: BIT0 domains, BIT1 PD_NPU, BIT2 rail.
+ */
+UINT8
+RK3576NpuPowerOff (
+  VOID
+  )
+{
+  UINT8  Name;
+  UINT8  Ver;
+  UINT8  En;
+
+  if (!RK3576NpuSupported ()) {
+    return 0;
+  }
+
+  if ((MmioRead32 (PMU_STATUS0) & NPU_PWR_BIT) == 0) {
+    /* The idle handshake needs the bus clocks. */
+    MmioWrite32 (CRU_GATE (28), (BIT9 << 16) | 0);
+    MmioWrite32 (CRU_GATE (29), (BIT0 << 16) | 0);
+    MmioWrite32 (CRU_GATE (31), ((BIT4 | BIT5 | BIT8) << 16) | 0);
+    MmioWrite32 (CRU_GATE (32), ((BIT0 | BIT5 | BIT12) << 16) | 0);
+
+    if (!NpuDomainOff (&mNpu1) || !NpuDomainOff (&mNpu0) || !NpuDomainOff (&mNpuTop)) {
+      DEBUG ((DEBUG_ERROR, "RK3576Dxe: NPU: a domain stayed on (REPAIR0=0x%08x)\n", MmioRead32 (PMU_REPAIR0)));
+      return 0;
+    }
+
+    MmioWrite32 (PMU_PWR_CON0, (NPU_PWR_BIT << 16) | NPU_PWR_BIT);
+    if (!PollBits (PMU_STATUS0, NPU_PWR_BIT, NPU_PWR_BIT)) {
+      DEBUG ((DEBUG_ERROR, "RK3576Dxe: NPU: npu stayed on (STATUS0=0x%08x)\n", MmioRead32 (PMU_STATUS0)));
+      return BIT0;
+    }
+  }
+
+  MmioWrite32 (CRU_GATE (28), (BIT9 << 16) | BIT9);
+  MmioWrite32 (CRU_GATE (29), (BIT0 << 16) | BIT0);
+  MmioWrite32 (CRU_GATE (31), ((BIT4 | BIT5 | BIT8) << 16) | (BIT4 | BIT5 | BIT8));
+  MmioWrite32 (CRU_GATE (32), ((BIT0 | BIT5 | BIT12) << 16) | (BIT0 | BIT5 | BIT12));
+
+  mI2cBase    = (UINTN)FixedPcdGet32 (PcdRk806I2cBase);
+  mI2cAddress = FixedPcdGet8 (PcdRk806I2cAddress);
+  if (EFI_ERROR (Rk806Read (RK806_CHIP_NAME, &Name)) ||
+      EFI_ERROR (Rk806Read (RK806_CHIP_VER, &Ver)) ||
+      (Name != 0x80) || ((Ver & 0xF0) != 0x60) ||
+      EFI_ERROR (Rk806Write (RK806_POWER_EN0, RK806_BUCK2_EN_WMSK)) ||
+      EFI_ERROR (Rk806Read (RK806_POWER_EN0, &En)) ||
+      ((En & RK806_BUCK2_EN) != 0))
+  {
+    DEBUG ((DEBUG_ERROR, "RK3576Dxe: NPU: domains off, BUCK2 not confirmed off\n"));
+    return BIT0 | BIT1;
+  }
+
+  DEBUG ((DEBUG_ERROR, "RK3576Dxe: NPU: off, rail off\n"));
+  return BIT0 | BIT1 | BIT2;
 }

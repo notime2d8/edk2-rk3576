@@ -182,7 +182,8 @@ SetupConfigTableVariables (
   }
 
   //
-  // AcpiNpu: whether the NPU is powered and its SSDT installed.  The option
+  // NpuPower (AcpiNpu until December 2026, stored as 1 by boards that
+  // fixed it on): whether the NPU is powered and its SSDT installed.  The option
   // is only shown on a board that can set the NPU rail (AcpiNpuSupported:
   // the board names its RK806's I2C bus, see Npu.c).
   //
@@ -198,7 +199,7 @@ SetupConfigTableVariables (
 
   Size   = sizeof (UINT8);
   Status = gRT->GetVariable (
-                  L"AcpiNpu",
+                  L"NpuPower",
                   &gRK3576DxeFormSetGuid,
                   NULL,
                   &Size,

@@ -665,7 +665,7 @@
   #
   # NPU
   #
-  gRK3576TokenSpaceGuid.PcdAcpiNpu|L"AcpiNpu"|gRK3576DxeFormSetGuid|0x0|gRK3576TokenSpaceGuid.PcdAcpiNpuDefault
+  gRK3576TokenSpaceGuid.PcdAcpiNpu|L"NpuPower"|gRK3576DxeFormSetGuid|0x0|gRK3576TokenSpaceGuid.PcdAcpiNpuDefault
 
   #
   # Video decoder

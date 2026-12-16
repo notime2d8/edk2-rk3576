@@ -179,10 +179,10 @@
   # CPU1800RAILS the cores measured 2080 MHz (A72) and 1960 MHz (A53) on 2026-12-04.
   gRK3576TokenSpaceGuid.PcdCpuMaxFreqSupported|TRUE
   gRK3576TokenSpaceGuid.PcdCpuMaxFreqDefault|1
-  # NPU and video decoder (VDPU383) on by default: both passed on the Vita 2026-12-04
-  # (devices up with rknpu and vdpu383; H.265 videos played).
+  # NPU off by default and its power cut (2026-12-15: nothing on the Vita uses it); in setup.
+  # Video decoder (VDPU383) on: passed on the Vita 2026-12-04 (H.265 videos played).
   # No "Board LEDs" option: the three status LEDs need the battery state, so vitabatt drives them.
-  gRK3576TokenSpaceGuid.PcdAcpiNpuDefault|1
+  gRK3576TokenSpaceGuid.PcdAcpiNpuDefault|0
   gRK3576TokenSpaceGuid.PcdAcpiVdecDefault|1
   # Modern Standby (S0 idle) on by default: sleep and wake passed on the Vita 2026-12-04.
   gRK3576TokenSpaceGuid.PcdAcpiS0LowPowerIdleDefault|1
@@ -208,9 +208,9 @@
   # Mode through the HUSB311 at ExitBootServices (UsbTypeC.c, UsbPdDpSrc.c).
   gRK3576TokenSpaceGuid.PcdUsbcDpSupported|TRUE
   gRK3576TokenSpaceGuid.PcdUsbcDpDefault|1
-  # Fixed on and not in setup (2026-12-08): NPU, video decoder, USB-C DisplayPort, USB-C SuperSpeed either way
+  # Fixed on and not in setup (2026-12-08): video decoder, USB-C DisplayPort, USB-C SuperSpeed either way
   # up, power button, SD card UHS-I and ADC keys. The firmware stores 1 for each on every boot.
-  gRK3576TokenSpaceGuid.PcdSetupFixedOn|0x7F
+  gRK3576TokenSpaceGuid.PcdSetupFixedOn|0x7E
   # "USB-C SuperSpeed either way up (test)" setup option, on by default
   # since 2026-12-07 (five flips in a row and a restart with a stick
   # attached passed on the Vita): BatteryRuntimeDxe brings the USBDP PHY up
