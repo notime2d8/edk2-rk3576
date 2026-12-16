@@ -231,9 +231,8 @@ STATIC UINTN                         mHeight;
 STATIC UINT8                         mPmicMask;
 STATIC BOOLEAN                       mPmicMaskSaved;
 // Test aid (December 1, 2026): on the first run on the handheld the power
-// button did nothing on this screen. What the key reads return is drawn at
-// the bottom of the screen, so a photo shows whether the PMIC answers and
-// whether it ever reports the key.
+// button did nothing on this screen. What the key reads return goes into the
+// record, which shows whether the PMIC answers and ever reports the key.
 STATIC UINT32                        mKeyReads;
 STATIC UINT32                        mKeyErrors;
 STATIC UINT32                        mKeyEvents;
@@ -904,29 +903,6 @@ DrawScreen (
     DrawText (L"Hold power, or unplug and replug, to start", HintLineY (), 2, &mGrey);
   }
 
-  {
-    CHAR16  Diag[64];
-
-    UnicodeSPrint (
-      Diag,
-      sizeof (Diag),
-      L"key %u err %u ev %u last %02x mask %02x%a lvl %02x idle %02x chg %u err %u",
-      mKeyReads,
-      mKeyErrors,
-      mKeyEvents,
-      mKeyLastRaw,
-      mPmicMask,
-      mPmicMaskSaved ? "" : "?",
-      mLevelLast,
-      mLevelIdle,
-      mLevelChanges,
-      mLevelErrors
-      );
-    if (mHeight > 4 * EFI_GLYPH_HEIGHT) {
-      DrawText (Diag, mHeight - 2 * EFI_GLYPH_HEIGHT, 1, &mGrey);
-    }
-  }
-
   Charge   = State->Valid ? State->Battery.Charge : 0;
   Charging = State->Valid && ((State->Battery.Flags & VITA_BATTERY_CHARGING) != 0);
   Full     = State->Valid && ((State->Battery.Flags & VITA_BATTERY_FULL) != 0);
@@ -1102,6 +1078,31 @@ IsChargerStart (
   }
 
   return TRUE;
+}
+
+/**
+  Have a mode on the screen.  This runs before the consoles are connected,
+  and the display driver powers the panel and sets up the scan-out only at
+  the first SetMode: until then the screen is 0x0 and nothing is drawn.
+**/
+STATIC
+VOID
+PrepareScreen (
+  VOID
+  )
+{
+  EFI_STATUS  Status;
+
+  if (mGop->Mode->Mode >= mGop->Mode->MaxMode) {
+    Status = mGop->SetMode (mGop, 0);
+    if (EFI_ERROR (Status)) {
+      // Charging goes on in the dark, with the LEDs.
+      DEBUG ((DEBUG_WARN, "ChargeScreen: no mode on the screen (%r)\n", Status));
+    }
+  }
+
+  mWidth  = mGop->Mode->Info->HorizontalResolution;
+  mHeight = mGop->Mode->Info->VerticalResolution;
 }
 
 /**
@@ -1400,8 +1401,6 @@ ChargeScreenRun (
     return;
   }
 
-  mWidth  = mGop->Mode->Info->HorizontalResolution;
-  mHeight = mGop->Mode->Info->VerticalResolution;
   if (EFI_ERROR (gBS->LocateProtocol (&gEfiHiiFontProtocolGuid, NULL, (VOID **)&mFont))) {
     mFont = NULL;
   }
@@ -1430,6 +1429,7 @@ ChargeScreenRun (
     if (Low == 3) {
       DEBUG ((DEBUG_WARN, "ChargeScreen: no charger and the battery under %u mV, switching off\n", LOW_POWER_MV));
       mPmic = FindI2cBus (RK806_I2C_BUS);
+      PrepareScreen ();
       LowBatteryOff ();
     }
 
@@ -1455,6 +1455,7 @@ ChargeScreenRun (
     return;
   }
 
+  PrepareScreen ();
   ChargeLoop ();
 
   //
