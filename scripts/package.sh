@@ -40,11 +40,10 @@ trap 'rm -rf "$WORK"' EXIT
 
 step "Assembling the FIT payload"
 
-BL31=""
-for cand in "$ROOT/binaries/bl31.elf" "$ROOT/binaries/rk3576_bl31_vendor.elf"; do
-    [ -f "$cand" ] && BL31="$cand" && break
-done
-[ -n "$BL31" ] || die "no BL31 in binaries/"
+# Only the open-source BL31: Rockchip's may keep a secure pool at the top of
+# DRAM, which Rk3576Mem.c hands to the OS.
+BL31="$ROOT/binaries/bl31.elf"
+[ -f "$BL31" ] || die "no binaries/bl31.elf"
 info "BL31: $(basename "$BL31")"
 
 ( cd "$WORK" && python3 "$ROOT/scripts/lib/extractbl31.py" "$BL31" >/dev/null )
