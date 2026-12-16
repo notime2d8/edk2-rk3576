@@ -1376,6 +1376,7 @@ ChargeScreenRun (
   VITA_BATTERY_TELEMETRY_V2  Battery;
   BOOLEAN                    Online;
   BOOLEAN                    Charge;
+  BOOLEAN                    Running;
   UINTN                      Low;
   UINTN                      Try;
 
@@ -1389,6 +1390,9 @@ ChargeScreenRun (
     DEBUG ((DEBUG_WARN, "ChargeScreen: no charger protocol\n"));
     return;
   }
+
+  // Read on every start, so that a note never outlives the next one.
+  Running = mCharger->WasRunning ();
 
   Status = gBS->LocateProtocol (&gEfiGraphicsOutputProtocolGuid, NULL, (VOID **)&mGop);
   if (EFI_ERROR (Status) || (mGop->Mode == NULL) || (mGop->Mode->Info == NULL)) {
@@ -1432,7 +1436,8 @@ ChargeScreenRun (
     return;
   }
 
-  Charge = IsChargerStart ();
+  // ON_SOURCE still gives the last start from off after a restart.
+  Charge = !Running && IsChargerStart ();
   DEBUG ((
     DEBUG_INFO,
     "ChargeScreen: charger present, %u mV, %u %%: %a\n",

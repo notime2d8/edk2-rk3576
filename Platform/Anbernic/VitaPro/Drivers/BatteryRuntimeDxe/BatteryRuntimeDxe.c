@@ -242,6 +242,56 @@ WriteUsbPowerRegister (
          (Request.Operation[0].LengthInBytes == DataLength + 1);
 }
 
+//
+// The running note. The RK806 keeps the reason for the last start from off
+// in ON_SOURCE through every restart, so after a start by the charger each
+// restart looked like one more (the charge screen, December 15, 2026). The
+// HYM8563's alarm registers, on this bus and used by nothing here, keep a
+// note through a restart: set when Windows starts and at a restart, taken
+// away at a shutdown. The alarm enable bits (bit 7, 1 = off) stay off in
+// both values and the rest is valid BCD.
+//
+#define RUNNING_NOTE_ADDRESS   0x51
+#define RUNNING_NOTE_REGISTER  0x09
+#define RUNNING_NOTE_SIZE      4
+#define RUNNING_NOTE_TRIES     3
+
+STATIC CONST UINT8  mNoteRunning[RUNNING_NOTE_SIZE] = { 0xD2, 0x97, 0xA6, 0x85 };
+STATIC CONST UINT8  mNoteOff[RUNNING_NOTE_SIZE]     = { 0x80, 0x80, 0x80, 0x80 };
+
+STATIC
+BOOLEAN
+WriteRunningNote (
+  IN BOOLEAN  Running
+  )
+{
+  CONST UINT8             *Note;
+  UINT8                   Data[RUNNING_NOTE_SIZE + 1];
+  UINT8                   Check[RUNNING_NOTE_SIZE];
+  EFI_I2C_REQUEST_PACKET  Request;
+  UINTN                   Try;
+
+  Note = Running ? mNoteRunning : mNoteOff;
+  for (Try = 0; Try < RUNNING_NOTE_TRIES; Try++) {
+    Data[0] = RUNNING_NOTE_REGISTER;
+    CopyMem (&Data[1], Note, RUNNING_NOTE_SIZE);
+    Request.OperationCount             = 1;
+    Request.Operation[0].Flags         = 0;
+    Request.Operation[0].LengthInBytes = sizeof (Data);
+    Request.Operation[0].Buffer        = Data;
+    if (!EFI_ERROR (mI2c->StartRequest (mI2c, RUNNING_NOTE_ADDRESS, &Request, NULL, NULL)) &&
+        !EFI_ERROR (ReadRegister (RUNNING_NOTE_ADDRESS, RUNNING_NOTE_REGISTER, Check, sizeof (Check))) &&
+        (CompareMem (Check, Note, sizeof (Check)) == 0))
+    {
+      return TRUE;
+    }
+
+    MicroSecondDelay (1000);
+  }
+
+  return FALSE;
+}
+
 STATIC
 BOOLEAN
 UpdateUsbPowerRegister (
@@ -2398,6 +2448,8 @@ GetUsbPortStatus (
   // Windows never has to issue a nonvolatile firmware-variable write.
   if (Stop) {
     PowerDownUsbPort ();
+    // Windows is going down; a restart sets the note again in ResetSystem.
+    WriteRunningNote (FALSE);
   } else if (!Pd) {
     if (mPdPolled && (NowMs () - mPdLastPollMs < PD_POLLER_ALIVE_MS)) {
       // A second reader (the VitaUsbCPower service next to the vitausbc
@@ -3007,7 +3059,7 @@ UsbResetSystem (
   UINTN    Tries;
   BOOLEAN  Locked;
 
-  if ((ResetType == EfiResetShutdown) && (mI2c != NULL) && (!EfiAtRuntime () || mWindows)) {
+  if ((mI2c != NULL) && (!EfiAtRuntime () || mWindows)) {
     // A poll may be in progress on another processor: give it time to end.
     Locked = FALSE;
     for (Tries = 0; Tries < 100; Tries++) {
@@ -3019,7 +3071,11 @@ UsbResetSystem (
       MicroSecondDelay (1000);
     }
 
-    PowerDownUsbPort ();
+    if (ResetType == EfiResetShutdown) {
+      PowerDownUsbPort ();
+    }
+
+    WriteRunningNote (ResetType != EfiResetShutdown);
     if (Locked) {
       InterlockedCompareExchange32 (&mUsbPollBusy, 1, 0);
     }
@@ -3162,6 +3218,8 @@ SelectOs (
     return;
   }
 
+  WriteRunningNote (TRUE);
+
   // Keep the xHCI PHY mapping chosen by UEFI. Only an already-powered
   // connection can establish which orientation that mapping supports.
   if (!EFI_ERROR (ReadRegister (HUSB311_ADDRESS, HUSB311_ROLE_CTRL, &RoleControl, 1)) &&
@@ -3292,11 +3350,52 @@ ChargerStop (
   mPdGaveUp = FALSE;
 }
 
+STATIC
+BOOLEAN
+EFIAPI
+ChargerWasRunning (
+  VOID
+  )
+{
+  STATIC BOOLEAN  Known;
+  STATIC BOOLEAN  Running;
+  UINT8           Note[RUNNING_NOTE_SIZE];
+  UINTN           Try;
+
+  if (Known) {
+    return Running;
+  }
+
+  if (EfiAtRuntime () || (mI2c == NULL)) {
+    return FALSE;
+  }
+
+  Known = TRUE;
+  for (Try = 0; Try < RUNNING_NOTE_TRIES; Try++) {
+    if (!EFI_ERROR (ReadRegister (RUNNING_NOTE_ADDRESS, RUNNING_NOTE_REGISTER, Note, sizeof (Note)))) {
+      Running = CompareMem (Note, mNoteRunning, sizeof (Note)) == 0;
+      // What was found, readable from the OS (no NVRAM write).
+      mSetVariable (
+        L"VitaRunningNote", &mUsbPortGuid,
+        EFI_VARIABLE_BOOTSERVICE_ACCESS | EFI_VARIABLE_RUNTIME_ACCESS,
+        sizeof (Note), Note
+        );
+      break;
+    }
+
+    MicroSecondDelay (1000);
+  }
+
+  WriteRunningNote (FALSE);
+  return Running;
+}
+
 STATIC VITA_CHARGER_PROTOCOL  mCharger = {
   VITA_CHARGER_REVISION,
   ChargerReadBattery,
   ChargerService,
-  ChargerStop
+  ChargerStop,
+  ChargerWasRunning
 };
 
 STATIC

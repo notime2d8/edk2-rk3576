@@ -13,7 +13,7 @@
 #define VITA_CHARGER_PROTOCOL_GUID \
   { 0x3c1b0f4e, 0x8d52, 0x4a7e, { 0x9b, 0x61, 0x2f, 0x47, 0xd0, 0x1c, 0x5e, 0x93 } }
 
-#define VITA_CHARGER_REVISION  1
+#define VITA_CHARGER_REVISION  2
 
 typedef struct {
   BOOLEAN    ExternalPower;   // a charger supplies VBUS, or is restarting after a Hard Reset
@@ -46,11 +46,21 @@ VOID
   VOID
   );
 
+// TRUE when this start follows a restart, a reset or a crash, not a
+// shutdown: the note the last start left in the RTC is still there. Reading
+// it takes it away; the answer is kept for the rest of this boot.
+typedef
+BOOLEAN
+(EFIAPI *VITA_CHARGER_WAS_RUNNING)(
+  VOID
+  );
+
 typedef struct {
   UINT32                       Revision;
   VITA_CHARGER_READ_BATTERY    ReadBattery;
   VITA_CHARGER_SERVICE         Service;
   VITA_CHARGER_STOP            Stop;
+  VITA_CHARGER_WAS_RUNNING     WasRunning;   // revision 2
 } VITA_CHARGER_PROTOCOL;
 
 #endif
