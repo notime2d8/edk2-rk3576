@@ -39,11 +39,12 @@
  *  power-off request, then RST_FUN = 0 ("restart PMU") and DEV_RST, as the
  *  losrock BSP kernel does for "rockchip,restart-via-pmic".  Every rail goes
  *  down and comes back in the PMIC's power-on sequence, so the SD card, the
- *  DDR and the PCIe module start as on a cold boot.  If any write fails, or
- *  the PMIC does not act within 500 ms, the original ResetSystem runs as
- *  before.  It is not done before ExitBootServices: the firmware's own
- *  resets go through the reset notifications first (the NV store dump), and
- *  this wrapper sits in front of them.  It is not done for a
+ *  DDR and the PCIe module start as on a cold boot.  Each transfer is tried
+ *  five times; if one still fails, or the PMIC does not act within 500 ms,
+ *  the original ResetSystem runs as before.  It is not done before
+ *  ExitBootServices: the firmware's own resets go through the reset
+ *  notifications first (the NV store dump), and this wrapper sits in front
+ *  of them.  It is not done for a
  *  platform-specific reset either: the MaskROM request is a PMU register
  *  that a power cycle clears.  It only helps if the OS restarts through
  *  ResetSystem; one that calls PSCI SYSTEM_RESET itself never gets here
@@ -130,6 +131,7 @@
 #define I2C_TXDATA0     0x100
 #define I2C_RXDATA0     0x200
 #define I2C_TIMEOUT_US  100000
+#define RESET_I2C_TRIES 5
 
 //
 // RK806 registers (include/linux/mfd/rk808.h).
@@ -183,6 +185,8 @@ STATIC EFI_EVENT         mExitBootServicesEvent;
 STATIC BOOLEAN           mPwrKey;
 STATIC BOOLEAN           mOverheat;
 STATIC EFI_EVENT         mOverheatEvent;
+STATIC UINT8             mSleep0;        // SLEEP_CONFIG0 as armed at ExitBootServices
+STATIC BOOLEAN           mSleep0Valid;
 
 #define OVERHEAT_OFF_100NS  (45ULL * 10000000ULL)
 
@@ -323,6 +327,56 @@ Rk806Read (
   return Status;
 }
 
+/**
+  Rk806Write and Rk806Read for a reset an OS asked for.  The OS's own I2C
+  driver may have been stopped in the middle of a transfer (the power key
+  driver uses this bus), and the first transfer after that can fail.  Each
+  attempt ends in a STOP, which frees the bus for the next.
+**/
+STATIC
+EFI_STATUS
+Rk806WriteRetry (
+  IN UINT8  Reg,
+  IN UINT8  Value
+  )
+{
+  EFI_STATUS  Status = EFI_DEVICE_ERROR;
+  UINTN       Try;
+
+  for (Try = 0; Try < RESET_I2C_TRIES; Try++) {
+    Status = Rk806Write (Reg, Value);
+    if (!EFI_ERROR (Status)) {
+      break;
+    }
+
+    MicroSecondDelay (2000);
+  }
+
+  return Status;
+}
+
+STATIC
+EFI_STATUS
+Rk806ReadRetry (
+  IN  UINT8  Reg,
+  OUT UINT8  *Value
+  )
+{
+  EFI_STATUS  Status = EFI_DEVICE_ERROR;
+  UINTN       Try;
+
+  for (Try = 0; Try < RESET_I2C_TRIES; Try++) {
+    Status = Rk806Read (Reg, Value);
+    if (!EFI_ERROR (Status)) {
+      break;
+    }
+
+    MicroSecondDelay (2000);
+  }
+
+  return Status;
+}
+
 STATIC
 EFI_STATUS
 Rk806PowerOff (
@@ -361,25 +415,33 @@ Rk806Restart (
   UINT8  Sleep0;
   UINT8  Cfg3;
 
-  if (EFI_ERROR (Rk806Read (RK806_SLEEP_CONFIG0, &Sleep0)) ||
-      EFI_ERROR (Rk806Read (RK806_SYS_CFG3, &Cfg3)))
-  {
+  //
+  // Disarm first.  From here on the level of GPIO0_A3 means nothing to the
+  // PMIC, whichever way the reset is made in the end.  Left armed, a reset
+  // of the SoC alone lets the pin float high and powers the board off; with
+  // a charger in, the PMIC then starts it again as a charger start, and the
+  // restart ends on the charge screen.  So a failed read does not stop
+  // this: the value armed at ExitBootServices is known.
+  //
+  if (EFI_ERROR (Rk806ReadRetry (RK806_SLEEP_CONFIG0, &Sleep0))) {
+    Sleep0 = mSleep0Valid ? mSleep0 : RK806_FUN_NULL;
+  }
+
+  if ((Sleep0 & RK806_PWRCTRL1_FUN) != RK806_FUN_NULL) {
+    Rk806WriteRetry (RK806_SLEEP_CONFIG0, Sleep0 & ~RK806_PWRCTRL1_FUN);
+  }
+
+  //
+  // The PMIC's own restart does not go by the pin: ask for it even if the
+  // write above failed.
+  //
+  if (EFI_ERROR (Rk806ReadRetry (RK806_SYS_CFG3, &Cfg3))) {
     return;
   }
 
-  //
-  // Disarm first.  From here on the level of GPIO0_A3 means nothing to the
-  // PMIC, whichever way the reset is made in the end.
-  //
-  if ((Sleep0 & RK806_PWRCTRL1_FUN) != RK806_FUN_NULL) {
-    if (EFI_ERROR (Rk806Write (RK806_SLEEP_CONFIG0, Sleep0 & ~RK806_PWRCTRL1_FUN))) {
-      return;
-    }
-  }
-
   Cfg3 &= ~(RK806_RST_FUN | RK806_DEV_RST | RK806_DEV_OFF);
-  if (EFI_ERROR (Rk806Write (RK806_SYS_CFG3, Cfg3)) ||
-      EFI_ERROR (Rk806Write (RK806_SYS_CFG3, Cfg3 | RK806_DEV_RST)))
+  if (EFI_ERROR (Rk806WriteRetry (RK806_SYS_CFG3, Cfg3)) ||
+      EFI_ERROR (Rk806WriteRetry (RK806_SYS_CFG3, Cfg3 | RK806_DEV_RST)))
   {
     return;
   }
@@ -514,7 +576,9 @@ Rk806ExitBootServices (
     return;
   }
 
-  Rk806Write (RK806_SLEEP_CONFIG0, (Sleep0 & ~RK806_PWRCTRL1_FUN) | RK806_FUN_POWOFF);
+  mSleep0      = (Sleep0 & ~RK806_PWRCTRL1_FUN) | RK806_FUN_POWOFF;
+  mSleep0Valid = TRUE;
+  Rk806Write (RK806_SLEEP_CONFIG0, mSleep0);
 }
 
 /**
