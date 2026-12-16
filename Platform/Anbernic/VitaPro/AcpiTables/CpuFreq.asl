@@ -42,11 +42,16 @@ Device (CPFQ) {
   })
 
   Method (TEMP, 0, Serialized) {
-    // A Package can only hold constants, so fill it in at run time.
-    Local0 = Package (3) { 0, 0, 0 }
+    // A Package can only hold constants, so fill it in at run time. All six
+    // zones, in Thermal.asl's order, so vitacpufreq 1.0.0.13 can throttle each
+    // part on its own sensor; older drivers read only the first three.
+    Local0 = Package (6) { 0, 0, 0, 0, 0, 0 }
     Local0[0] = \_SB.TZ00._TMP ()
     Local0[1] = \_SB.TZ01._TMP ()
     Local0[2] = \_SB.TZ02._TMP ()
+    Local0[3] = \_SB.TZ03._TMP ()
+    Local0[4] = \_SB.TZ04._TMP ()
+    Local0[5] = \_SB.TZ05._TMP ()
     Return (Local0)
   }
 
