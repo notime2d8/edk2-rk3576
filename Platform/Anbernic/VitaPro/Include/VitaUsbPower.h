@@ -27,6 +27,10 @@
 #define SGM41542_STATUS       0x08
 #define SGM41542_BUS_STATE    (BIT7 | BIT6 | BIT5)
 #define SGM41542_BUS_OTG      (BIT7 | BIT6 | BIT5)
+#define SGM41542_BUS_NONE     0             // no input, or detection not done
+#define SGM41542_BUS_DCP      (BIT6 | BIT5)
+#define SGM41542_BUS_UNKNOWN  (BIT7 | BIT5)   // D+/D- open: a plain charger
+#define SGM41542_BUS_NONSTD   (BIT7 | BIT6)   // Apple-style divider charger
 
 #define HUSB311_TCPC_CTRL     0x19
 #define HUSB311_PLUG_REVERSE  BIT0
@@ -50,6 +54,7 @@
 #define SGM41542_INPUT        0x00
 #define SGM41542_IINDPM_MASK  (BIT4 | BIT3 | BIT2 | BIT1 | BIT0)  // 100 mA + 100 mA * n
 #define SGM41542_IINDPM_1A5   14
+#define SGM41542_IINDPM_2A    19
 #define SGM41542_IINDPM_3A    29
 #define SGM41542_ICHG         0x02
 #define SGM41542_ICHG_MASK    (BIT5 | BIT4 | BIT3 | BIT2 | BIT1 | BIT0)  // 60 mA * n
@@ -63,8 +68,6 @@
 #define SGM41542_IINDPM_500MA 4
 #define SGM41542_OVP_MASK     (BIT7 | BIT6)   // in SGM41542_VOLTAGE
 #define SGM41542_OVP_14V      (BIT7 | BIT6)   // 6.5 V by default: too low for a 9 V contract
-#define SGM41542_INPUT_DET    0x0E
-#define SGM41542_DPDM_BUSY    BIT7
 // Type-C current the source advertises on CC, as the HUSB311 reports it
 // while this end presents Rd.
 #define HUSB311_SNK_1A5       2

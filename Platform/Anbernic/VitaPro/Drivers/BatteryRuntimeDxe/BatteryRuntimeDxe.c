@@ -360,9 +360,14 @@ SetChargeLimits (
 }
 
 // Raise the input current limit to what a Type-C source advertises on CC:
-// 1.5 A or 3 A at 5 V. The charger's own detection, which only knows the
-// USB data lines, stays in force for anything else, and is never lowered.
-// The input voltage limit (4.5 V) still throttles a source that sags.
+// 1.5 A or 3 A at 5 V. A charger that advertises only default USB current
+// but is no computer port (D+/D- open, an Apple-style divider or a DCP,
+// by the charger's own detection) gets 2 A, as the vendor U-Boot gives it:
+// the chip alone leaves an open-line charger at 500 mA, less than the
+// charge screen uses, so the battery stopped at 99% overnight on one
+// (December 18, 2026). A computer port (SDP, CDP) keeps the chip's limit.
+// Never lowered here. The input voltage limit (4.5 V) still throttles a
+// source that sags.
 // FALSE: not settled yet, ask again at the next poll.
 STATIC
 BOOLEAN
@@ -370,30 +375,30 @@ SetChargeInput (
   VOID
   )
 {
-  UINT8  Detect;
+  UINT8  Bus;
   UINT8  Cc;
   UINT8  Level;
   UINT8  Input;
   UINT8  Want;
 
-  if (EFI_ERROR (ReadRegister (SGM41542_ADDRESS, SGM41542_INPUT_DET, &Detect, 1)) ||
-      ((Detect & SGM41542_DPDM_BUSY) != 0) ||
+  // Register 0x0E bit 7 (the old "detection busy" test) reads 1 with a
+  // charger attached for hours, so the detection result itself is the test.
+  if (EFI_ERROR (ReadRegister (SGM41542_ADDRESS, SGM41542_STATUS, &Bus, 1)) ||
+      ((Bus & SGM41542_BUS_STATE) == SGM41542_BUS_NONE) ||
       EFI_ERROR (ReadRegister (HUSB311_ADDRESS, HUSB311_CC_STATUS, &Cc, 1)) ||
       ((Cc & HUSB311_CC_LOOKING) != 0))
   {
     return FALSE;
   }
 
-  // Not presenting Rd: nothing to read off CC. Leave the limit alone.
-  if ((Cc & HUSB311_CC_AS_SINK) == 0) {
-    return TRUE;
-  }
-
-  Level = MAX (Cc & 3, (Cc >> 2) & 3);
+  Bus  &= SGM41542_BUS_STATE;
+  Level = ((Cc & HUSB311_CC_AS_SINK) != 0) ? MAX (Cc & 3, (Cc >> 2) & 3) : 0;
   if (Level == HUSB311_SNK_3A) {
     Want = SGM41542_IINDPM_3A;
   } else if (Level == HUSB311_SNK_1A5) {
     Want = SGM41542_IINDPM_1A5;
+  } else if ((Bus == SGM41542_BUS_UNKNOWN) || (Bus == SGM41542_BUS_NONSTD) || (Bus == SGM41542_BUS_DCP)) {
+    Want = SGM41542_IINDPM_2A;
   } else {
     return TRUE;
   }
