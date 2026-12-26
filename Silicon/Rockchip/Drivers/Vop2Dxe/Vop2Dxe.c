@@ -357,6 +357,95 @@ STATIC VOP2_VP_PLANE_MASK  mVpPlaneMaskRK3576[VOP2_VP_MAX][VOP2_VP_MAX] = {
   { /* four  display policy (stub) */ },
 };
 
+/*
+ * RK3576: which Esmart window may feed which video port, and under which id
+ * the port's OVL_LAYER_SEL knows it (vendor kernel rk3576_vop_win_data,
+ * rockchip_vop2_reg.c: possible_vp_mask and layer_sel_id):
+ *
+ *            VP0   VP1   VP2
+ *   Esmart0   2     -     0
+ *   Esmart1   -     2     1
+ *   Esmart2   3     -     2
+ *   Esmart3   -     3     3
+ *   Cluster0  0     0     -
+ *   Cluster1  1     1     -
+ *
+ * So the id is per port, not per window, and Esmart0 cannot feed VP1 at
+ * all.  The first build with the RG Vita Pro's panel on VP1 (December 1,
+ * 2026) gave VP1 Esmart0 and wrote Esmart0's VP0 id, 2, into VP1's
+ * OVL_LAYER_SEL: on VP1 id 2 is Esmart1, which was never enabled, so the
+ * port composited its background only.  Timing, clocks, MIPI0_IF_CTRL and
+ * the DSI host were all as Android has them; the panel was black with the
+ * backlight on.  Android on the same handheld: VP1 OVL_LAYER_SEL 0xf120
+ * (Cluster0, Esmart1, Cluster1), Esmart1 port select 1.
+ */
+#define RK3576_LAYER_SEL_NONE  0xF
+
+STATIC
+UINT8
+Rk3576LayerSelId (
+  IN UINT8   PhysID,
+  IN UINT32  Vp
+  )
+{
+  STATIC CONST UINT8  Esmart[4][3] = {
+    { 2,                     RK3576_LAYER_SEL_NONE, 0 },
+    { RK3576_LAYER_SEL_NONE, 2,                     1 },
+    { 3,                     RK3576_LAYER_SEL_NONE, 2 },
+    { RK3576_LAYER_SEL_NONE, 3,                     3 },
+  };
+
+  if (Vp > 2) {
+    return RK3576_LAYER_SEL_NONE;
+  }
+
+  switch (PhysID) {
+    case ROCKCHIP_VOP2_CLUSTER0:
+      return (Vp < 2) ? 0 : RK3576_LAYER_SEL_NONE;
+    case ROCKCHIP_VOP2_CLUSTER1:
+      return (Vp < 2) ? 1 : RK3576_LAYER_SEL_NONE;
+    case ROCKCHIP_VOP2_ESMART0:
+      return Esmart[0][Vp];
+    case ROCKCHIP_VOP2_ESMART1:
+      return Esmart[1][Vp];
+    case ROCKCHIP_VOP2_ESMART2:
+      return Esmart[2][Vp];
+    case ROCKCHIP_VOP2_ESMART3:
+      return Esmart[3][Vp];
+    default:
+      return RK3576_LAYER_SEL_NONE;
+  }
+}
+
+/*
+ * The Esmart window a port's one picture goes through when the plane policy
+ * (not a fixed mVpsConfigs entry) decides: Esmart0 on VP0, Esmart1 on VP1
+ * (both on AXI bus 0), and on VP2 whichever of the two the other enabled
+ * ports leave free.
+ */
+STATIC
+UINT8
+Rk3576PolicyPlane (
+  IN UINT32   Vp,
+  IN BOOLEAN  Vp0Enabled,
+  IN BOOLEAN  Vp1Enabled
+  )
+{
+  if (Vp == 0) {
+    return ROCKCHIP_VOP2_ESMART0;
+  }
+
+  if (Vp == 1) {
+    return ROCKCHIP_VOP2_ESMART1;
+  }
+
+  if (!Vp0Enabled) {
+    return ROCKCHIP_VOP2_ESMART0;
+  }
+
+  return Vp1Enabled ? ROCKCHIP_VOP2_ESMART2 : ROCKCHIP_VOP2_ESMART1;
+}
+
 STATIC VOP2_VP_DATA  mVpDataRK3576[3] = {
   {
     .Feature       = VOP_FEATURE_OUTPUT_10BIT,
@@ -868,6 +957,25 @@ Vop2GlobalInitial (
       Vop2->VpPlaneMask[i] = PlaneMask[j++];
     }
 
+    //
+    // RK3576: the policy table hands out Esmart0 to the main display and
+    // Esmart1 to the second whichever ports they are on, and a window can
+    // only feed some ports (see Rk3576LayerSelId).  Give each enabled port
+    // a window that can reach it.
+    //
+    if (Vop2->Version == VOP_VERSION_RK3576) {
+      for (i = 0; i < Vop2->Data->NrVps; i++) {
+        if (!Crtc->Vps[i].Enable || (Vop2->VpPlaneMask[i].AttachedLayersNr == 0)) {
+          continue;
+        }
+
+        Vop2->VpPlaneMask[i].PrimaryPlaneId    = Rk3576PolicyPlane (i, Crtc->Vps[0].Enable, Crtc->Vps[1].Enable);
+        Vop2->VpPlaneMask[i].AttachedLayersNr  = 1;
+        Vop2->VpPlaneMask[i].AttachedLayers[0] = Vop2->VpPlaneMask[i].PrimaryPlaneId;
+        Vop2->VpPlaneMask[i].PlaneMask         = 0;
+      }
+    }
+
     for (i = 0; i < Vop2->Data->NrVps; i++) {
       LayerNr = Vop2->VpPlaneMask[i].AttachedLayersNr;
       for (j = 0; j < LayerNr; j++) {
@@ -978,9 +1086,17 @@ Vop2GlobalInitial (
           continue;
         }
 
+        //
+        // The id is the port's own name for the window (Rk3576LayerSelId),
+        // not WinData->LayerSelWinID, which is RK3588's one-register
+        // numbering and is right here only for VP0.  A window that cannot
+        // feed this port leaves the mixer layer off.
+        //
         LayerSel &= ~(LAYER_SEL_MASK << (j * 4));
-        LayerSel |= (UINT32)WinData->LayerSelWinID << (j * 4);
+        LayerSel |= (UINT32)Rk3576LayerSelId ((UINT8)LayerPhyID, i) << (j * 4);
       }
+
+      DEBUG ((DEBUG_INFO, "VOP2: VP%u OVL_LAYER_SEL = 0x%04x\n", i, LayerSel));
 
       Vop2Writel (
         Vop2->BaseAddress,
@@ -1393,6 +1509,90 @@ Vop2IfConfig (
 
       /* DCLK_VPx_SRC: CPLL, divider Div */
       MmioWrite32 (Cru + 0x300 + (145 + Vp) * 4, (0x7FFU << 16) | (1U << 8) | (Div - 1));
+      if (FixedPcdGetBool (PcdVop2MipiDclkVpll)) {
+        //
+        // VPLL instead (pll_rk3588: Fout = 24 MHz * m / p >> s, VCO 2.25 to
+        // 4.5 GHz, k 0), at an even multiple of the pixel clock, as the
+        // vendor kernel does.  The clock itself if m, p, s exist for it,
+        // else rounded to 100 kHz, then to 1 MHz (140020 kHz: 140000, VPLL
+        // 560 MHz = 24 * 560 / 3 >> 3, divided by 4).  VPLL_CON at CRU
+        // 0x160 (PLL_CON(88)), its mode MODE_CON0 [5:4], lock CON6 bit 15;
+        // the order of clk-pll.c's rockchip_rk3588_pll_set_params.  CPLL /
+        // Div above stays if nothing fits or the PLL does not lock.
+        //
+        UINT32  Step[3] = { 1, 100, 1000 };
+        UINT32  Try, VDiv, S, P, M, Khz, F, Wait;
+        UINT64  Vco, Mp;
+        BOOLEAN Found = FALSE;
+
+        M = P = S = VDiv = 0;
+        for (Try = 0; Try < 3 && !Found; Try++) {
+          Khz = (ClkKhz + Step[Try] / 2) / Step[Try] * Step[Try];
+          for (VDiv = 2; VDiv <= 16 && !Found; VDiv += 2) {
+            F = Khz * VDiv;
+            if ((F < 500000) || (F > 1600000)) {
+              continue;
+            }
+
+            for (S = 0; S <= 6 && !Found; S++) {
+              Vco = (UINT64)F << S;
+              if ((Vco < 2250000) || (Vco > 4500000)) {
+                continue;
+              }
+
+              for (P = 1; P <= 8; P++) {
+                Mp = Vco * P;
+                if (((Mp % 24000) == 0) && (Mp / 24000 >= 64) && (Mp / 24000 <= 1023)) {
+                  M     = (UINT32)(Mp / 24000);
+                  Found = TRUE;
+                  break;
+                }
+              }
+
+              if (Found) {
+                break;
+              }
+            }
+
+            if (Found) {
+              break;
+            }
+          }
+        }
+
+        if (Found) {
+          MmioWrite32 (Cru + 0x280, 0x3U << 20);                               /* VPLL mode: slow */
+          MmioWrite32 (Cru + 0x164, (1U << 29) | (1U << 13));                  /* power down */
+          MmioWrite32 (Cru + 0x160, (0x3FFU << 16) | M);
+          MmioWrite32 (Cru + 0x164, (0x1FFU << 16) | (S << 6) | P);
+          MmioWrite32 (Cru + 0x168, 0xFFFFU << 16);                            /* k = 0 */
+          MmioWrite32 (Cru + 0x164, 1U << 29);                                 /* power up */
+          for (Wait = 0; Wait < 1000; Wait++) {
+            if ((MmioRead32 (Cru + 0x178) & BIT15) != 0) {
+              break;
+            }
+
+            MicroSecondDelay (10);
+          }
+
+          if (Wait < 1000) {
+            MmioWrite32 (Cru + 0x280, (0x3U << 20) | (1U << 4));               /* VPLL mode: normal */
+            /* DCLK_VPx_SRC: VPLL (2), divider VDiv */
+            MmioWrite32 (Cru + 0x300 + (145 + Vp) * 4, (0x7FFU << 16) | (2U << 8) | (VDiv - 1));
+            DEBUG ((
+              DEBUG_INFO,
+              "VOP2: MIPI pixel clock %u kHz from VPLL: m %u p %u s %u, / %u\n",
+              ClkKhz,
+              M,
+              P,
+              S,
+              VDiv
+              ));
+          } else {
+            DEBUG ((DEBUG_ERROR, "VOP2: VPLL did not lock, MIPI pixel clock stays CPLL / %u\n", Div));
+          }
+        }
+      }
       /* DCLK_VPx: take DCLK_VPx_SRC, not the HDMI PHY's pixel clock */
       MmioWrite32 (Cru + 0x300 + 147 * 4, (1U << (11 + Vp)) << 16);
       /* ungate DCLK_VPx_SRC (CON61 bits 10..12) and DCLK_VPx
@@ -1417,7 +1617,9 @@ Vop2IfConfig (
       IfCtrl |= (1U << RK3576_DSP_IF_CFG_DONE_IMD_BIT);
       IfCtrl |= ((Vp & RK3576_DSP_IF_MUX_MASK) << RK3576_DSP_IF_MUX_SHIFT);
       IfCtrl |= (3U << RK3576_DSP_IF_DCLK_DIV_SHIFT);  /* PIN_POL as Linux has it */
-      if (Vp == 2) {
+      if (Vp != 0) {
+        /* VP1 and VP2 are one-pixel-per-clock ports (rk3576_calc_cru_cfg:
+           mipi0_pixclk_div = port_pix_rate == 1) */
         IfCtrl |= (1U << RK3576_DSP_IF_PCLK_DIV_BIT);
       }
 
@@ -3068,14 +3270,31 @@ Vop2Init (
     );
 
   YUVOverlay = IsYUVOutput (ConnectorState->BusFormat) ? 1 : 0;
-  Vop2MaskWrite (
-    Vop2->BaseAddress,
-    RK3568_OVL_CTRL,
-    EN_MASK,
-    CrtcState->CrtcID,
-    YUVOverlay,
-    FALSE
-    );
+  if ((Vop2->Version == VOP_VERSION_RK3576) && (CrtcState->CrtcID != 0)) {
+    //
+    // RK3576 has an OVL_CTRL per port with YUV_MODE in bit 0; the write
+    // below is RK3568's one register with a bit per port, which for VP1
+    // would be bit 1 of VP0's register.  VP0 keeps the write it always had.
+    //
+    Vop2MaskWrite (
+      Vop2->BaseAddress,
+      RK3576_OVL_CTRL + CrtcState->CrtcID * RK3576_OVL_VP_OFFSET,
+      EN_MASK,
+      0,
+      YUVOverlay,
+      FALSE
+      );
+  } else {
+    Vop2MaskWrite (
+      Vop2->BaseAddress,
+      RK3568_OVL_CTRL,
+      EN_MASK,
+      CrtcState->CrtcID,
+      YUVOverlay,
+      FALSE
+      );
+  }
+
   CrtcState->YUVOverlay = YUVOverlay;
 
   Vop2Writel (
