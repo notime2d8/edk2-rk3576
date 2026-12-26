@@ -39,11 +39,13 @@
 #include "GpuRail.h"
 #include "Npu.h"
 #include "Vdec.h"
+#include "BusClocks.h"
 #include "Saradc.h"
 #include "Pin40.h"
 #include "CpuPerf.h"
 #include "Display.h"
 #include "ComboPhy.h"
+#include "SettingStored.h"
 #include <Guid/BootSettingsFormSet.h>
 
 extern UINT8  RK3576DxeHiiBin[];
@@ -347,7 +349,7 @@ SetupScreenshotVariables (
   Status = gRT->GetVariable (L"ScreenshotTarget", &gRK3576DxeFormSetGuid, NULL, &Size, &Var8);
   if (EFI_ERROR (Status) || (Var8 > SCREENSHOT_TARGET_INTERNAL)) {
     Status = PcdSet8S (PcdScreenshotTarget, FixedPcdGet8 (PcdScreenshotTargetDefault));
-    ASSERT_EFI_ERROR (Status);
+    SETTING_STORED (Status);
   }
 }
 
@@ -369,7 +371,7 @@ SetupNetworkTimeSyncVariables (
   Status = gRT->GetVariable (L"NetworkTimeSync", &gRK3576DxeFormSetGuid, NULL, &Size, &Var8);
   if (EFI_ERROR (Status) || (Var8 > 1)) {
     Status = PcdSet8S (PcdNetworkTimeSync, FixedPcdGet8 (PcdNetworkTimeSyncDefault));
-    ASSERT_EFI_ERROR (Status);
+    SETTING_STORED (Status);
   }
 }
 
@@ -395,14 +397,14 @@ SetupDefaultBootOsVariables (
   Status = gRT->GetVariable (L"DefaultBootOs", &gRK3576DxeFormSetGuid, NULL, &Size, &Var8);
   if (EFI_ERROR (Status) || ((Var8 > 5) && (Var8 != 255))) {
     Status = PcdSet8S (PcdDefaultBootOs, FixedPcdGet8 (PcdDefaultBootOsDefault));
-    ASSERT_EFI_ERROR (Status);
+    SETTING_STORED (Status);
   }
 
   Size   = sizeof (Var8);
   Status = gRT->GetVariable (L"OsPickerTimeout", &gRK3576DxeFormSetGuid, NULL, &Size, &Var8);
   if (EFI_ERROR (Status) || (Var8 > 30)) {
     Status = PcdSet8S (PcdOsPickerTimeout, FixedPcdGet8 (PcdOsPickerTimeoutDefault));
-    ASSERT_EFI_ERROR (Status);
+    SETTING_STORED (Status);
   }
 
   Size   = sizeof (Var8);
@@ -416,7 +418,7 @@ SetupDefaultBootOsVariables (
                     sizeof (Var8),
                     &Var8
                     );
-    ASSERT_EFI_ERROR (Status);
+    SETTING_STORED (Status);
   }
 }
 
@@ -470,8 +472,23 @@ RK3576NpuEndOfDxe (
   IN VOID       *Context
   )
 {
+  UINT8  Off;
+
   gBS->CloseEvent (Event);
-  RK3576NpuPowerOn ();
+  if (PcdGet8 (PcdAcpiNpu) != 0) {
+    RK3576NpuPowerOn ();
+    return;
+  }
+
+  // What was switched off, readable from the OS (volatile).
+  Off = RK3576NpuPowerOff ();
+  gRT->SetVariable (
+         L"NpuOffSteps",
+         &gRK3576DxeFormSetGuid,
+         EFI_VARIABLE_BOOTSERVICE_ACCESS | EFI_VARIABLE_RUNTIME_ACCESS,
+         sizeof (Off),
+         &Off
+         );
 }
 
 EFI_STATUS
@@ -501,6 +518,9 @@ RK3576EntryPoint (
   DEBUG ((DEBUG_ERROR, "RK3576Dxe: build %a %a\n", __DATE__, __TIME__));
 
   RK3576DumpEntryState ();
+
+  /* Bus clocks as Linux assigns them (BusClocks.c), before any device is used */
+  RK3576BusClocksInit ();
 
   /* Register HII form (ACPI/DT mode switcher) in the UEFI setup browser */
   Status = RK3576InstallHiiPages ();
@@ -543,14 +563,12 @@ RK3576EntryPoint (
   RK3576GpuPowerOn ();
 
   /*
-   * The NPU, only if setup asks for it, the OS gets ACPI and the board can
-   * set the NPU rail: the Windows driver (woa-rk3576-npu) is its only user.
-   * On by default; a board that cannot set the rail does not show the
-   * option, so the default being on says nothing there and is not logged
-   * as an error.
+   * The NPU, only if the OS gets ACPI and the board can set the NPU rail:
+   * powered up for the Windows driver (woa-rk3576-npu) if setup asks for
+   * it, its power cut if not.  A board that cannot set the rail does not
+   * show the option, so that is not logged as an error.
    */
-  if ((PcdGet8 (PcdAcpiNpu) != 0) &&
-      ((PcdGet32 (PcdConfigTableMode) & CONFIG_TABLE_MODE_ACPI) != 0))
+  if ((PcdGet32 (PcdConfigTableMode) & CONFIG_TABLE_MODE_ACPI) != 0)
   {
     EFI_EVENT  NpuEvent;
 

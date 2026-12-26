@@ -57,14 +57,18 @@
   gEfiPciRootBridgeIoProtocolGuid
   gExitBootServicesOsNotifyProtocolGuid
   gRockchipDsiPanelProtocolGuid          ## SOMETIMES_CONSUMES
+  gRockchipI2cMasterProtocolGuid         ## SOMETIMES_CONSUMES
 
 [FixedPcd]
+  gRockchipTokenSpaceGuid.PcdI2cRuntimeHwLockAddress
+  gRockchipTokenSpaceGuid.PcdI2cRuntimeHwLockBus
   gRK3576TokenSpaceGuid.PcdAcpiPcieRequireRootBridge
   gRK3576TokenSpaceGuid.PcdTsadcEnable
   gRK3576TokenSpaceGuid.PcdRk806I2cBase
   gRK3576TokenSpaceGuid.PcdAcpiSdioWifiSupported
   gRK3576TokenSpaceGuid.PcdPin40Supported
   gRK3576TokenSpaceGuid.PcdAcpiLedsSupported
+  gRK3576TokenSpaceGuid.PcdSdUhsSupported
   gRK3576TokenSpaceGuid.PcdAcpiPwrKeySupported
   gRK3576TokenSpaceGuid.PcdAcpiSaradcSupported
 
@@ -73,6 +77,7 @@
   gRK3576TokenSpaceGuid.PcdAcpiPcieEcamCompatMode
   gRK3576TokenSpaceGuid.PcdAcpiFanControl
   gRK3576TokenSpaceGuid.PcdAcpiCpuIdleStates
+  gRK3576TokenSpaceGuid.PcdAcpiS0LowPowerIdle
   gRK3576TokenSpaceGuid.PcdAcpiNpu
   gRK3576TokenSpaceGuid.PcdAcpiVdec
   gRK3576TokenSpaceGuid.PcdAcpiSdioWifi
@@ -81,6 +86,7 @@
   gRK3576TokenSpaceGuid.PcdHwWatchdog
   gRK3576TokenSpaceGuid.PcdAcpiPwrKey
   gRK3576TokenSpaceGuid.PcdAcpiLeds
+  gRK3576TokenSpaceGuid.PcdSdUhs
   gRK3576TokenSpaceGuid.PcdAcpiSaradc
   gRK3576TokenSpaceGuid.PcdComboPhy0Mode
   gRK3576TokenSpaceGuid.PcdComboPhy1Mode

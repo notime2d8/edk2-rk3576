@@ -31,11 +31,14 @@ ApplyOneCluster (
   IN SCMI_CLOCK2_PROTOCOL  *Clock,
   IN UINT32                ClockId,
   IN CONST CHAR8           *Name,
-  IN UINT64                TargetHz
+  IN UINT64                TargetHz,
+  OUT UINT64               *BootHz
   )
 {
   EFI_STATUS  Status;
   UINT64      Rate;
+
+  *BootHz = 0;
 
   //
   // Read first and say so out loud.  Windows reported the CPU at 816 MHz and
@@ -52,6 +55,8 @@ ApplyOneCluster (
       ));
     return;
   }
+
+  *BootHz = Rate;
 
   DEBUG ((
     DEBUG_ERROR,
@@ -109,6 +114,8 @@ OnScmiClockAvailable (
   EFI_STATUS            Status;
   SCMI_CLOCK2_PROTOCOL  *Clock;
   UINT32                Version;
+  UINT64                BootHzL;
+  UINT64                BootHzB;
 
   Status = gBS->LocateProtocol (
                   &gArmScmiClock2ProtocolGuid,
@@ -149,18 +156,31 @@ OnScmiClockAvailable (
   // undervolt, and an undervolted core does not fail politely.  The one path
   // that goes higher is CpuMaxFreq.c, which raises each rail first.
   //
+  //
+  // CPU rail test builds: with PcdCpuRailMinUv set, the rails are raised
+  // first and the clocks set after them (CpuMaxFreq.c, RK3576CpuRailStart);
+  // here only the boot rates are read.  Target 0 reads without changing.
+  //
   ApplyOneCluster (
     Clock,
     SCMI_ARMCLK_L,
     "ARMCLK_L (A53)",
-    PcdGet64 (PcdCPULClusterClockHz)
+    (FixedPcdGet32 (PcdCpuRailMinUv) != 0) ? 0 : PcdGet64 (PcdCPULClusterClockHz),
+    &BootHzL
     );
   ApplyOneCluster (
     Clock,
     SCMI_ARMCLK_B,
     "ARMCLK_B (A72)",
-    PcdGet64 (PcdCPUBClusterClockHz)
+    (FixedPcdGet32 (PcdCpuRailMinUv) != 0) ? 0 : PcdGet64 (PcdCPUBClusterClockHz),
+    &BootHzB
     );
+  if (FixedPcdGet32 (PcdCpuRailMinUv) != 0) {
+    DEBUG ((DEBUG_ERROR, "CpuPerf: rail-first build: clocks are set after the rails reach %u uV\n",
+            FixedPcdGet32 (PcdCpuRailMinUv)));
+  }
+
+  RK3576CpuRailStart (Clock, BootHzL, BootHzB);
 
   //
   // "CPU Maximum Frequency" = Max, on a board whose rails the firmware can

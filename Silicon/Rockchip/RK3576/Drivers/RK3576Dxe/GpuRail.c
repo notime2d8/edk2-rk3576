@@ -84,6 +84,7 @@
 
 #include "RK3576DxeFormSetGuid.h"
 #include "GpuRail.h"
+#include "SettingStored.h"
 
 STATIC_ASSERT (sizeof (GPU_RAIL_REPORT) == 32, "GpuRail layout is shared with the Windows driver");
 
@@ -693,6 +694,81 @@ LogVerdict (
   }
 }
 
+//
+// vdd_ddr_s0 (RK806 BUCK10, the memory controller and PHY rail; &dmc
+// center-supply in the Vita's device tree, 550 to 1200 mV).  Nothing else
+// sets it, so it sat at what the RK806 powers up with.  Set to 775 mV at
+// the owner's request (2026-12-19): the vendor dmc table's L2 voltage for
+// the 2736 MHz point, which governs our fixed 2112 MHz.  Stepped one 6.25 mV selector at a time, each read back;
+// a value outside 700 to 900 mV is not ours to move and is left alone.
+// Windows reads the before/after selectors from the volatile DdrRail
+// variable (same GUID as GpuRail): { u8 before, u8 after, u8 status }.
+//
+#define RK806_BUCK10_ON_VSEL     0x23
+#define DDR_RAIL_TARGET_VSEL     0x2C    // 775.0 mV
+#define DDR_RAIL_LOW_VSEL        0x20    // 700 mV: below this, leave it
+#define DDR_RAIL_HIGH_VSEL       0x40    // 900 mV: above this, leave it
+STATIC_ASSERT (RK806_BUCK_UV_BASE + DDR_RAIL_TARGET_VSEL * RK806_BUCK_UV_STEP == 775000, "0x2C is 775 mV");
+
+STATIC
+VOID
+DdrRailRun (
+  VOID
+  )
+{
+  EFI_STATUS  Status;
+  UINT8       Rail[3];
+  UINT8       Vsel;
+  UINT8       Back;
+
+  Rail[0] = 0xFF;
+  Rail[1] = 0xFF;
+  Rail[2] = 1;   // 1: not read
+  Status  = Rk806Read (RK806_BUCK10_ON_VSEL, &Vsel);
+  if (!EFI_ERROR (Status)) {
+    Rail[0] = Vsel;
+    Rail[1] = Vsel;
+    Rail[2] = 0;
+    if ((Vsel < DDR_RAIL_LOW_VSEL) || (Vsel > DDR_RAIL_HIGH_VSEL)) {
+      Rail[2] = 2;   // outside the range we move
+    } else {
+      while (Vsel != DDR_RAIL_TARGET_VSEL) {
+        Vsel = (Vsel > DDR_RAIL_TARGET_VSEL) ? (UINT8)(Vsel - 1) : (UINT8)(Vsel + 1);
+        Status = Rk806Write (RK806_BUCK10_ON_VSEL, Vsel);
+        if (!EFI_ERROR (Status)) {
+          Status = Rk806Read (RK806_BUCK10_ON_VSEL, &Back);
+        }
+
+        if (EFI_ERROR (Status) || (Back != Vsel)) {
+          Rail[2] = 3;   // a step failed; stopped there
+          break;
+        }
+
+        Rail[1] = Vsel;
+        MicroSecondDelay (GPU_RAIL_STEP_WAIT_US);
+      }
+
+      MicroSecondDelay (GPU_RAIL_SETTLE_US);
+    }
+  }
+
+  DEBUG ((
+    DEBUG_ERROR,
+    "DdrRail: vdd_ddr_s0 (RK806 BUCK10) 0x%02x -> 0x%02x (%u uV), status %u\n",
+    Rail[0],
+    Rail[1],
+    (Rail[1] == 0xFF) ? 0 : RK806_BUCK_UV_BASE + (UINT32)Rail[1] * RK806_BUCK_UV_STEP,
+    Rail[2]
+    ));
+  gRT->SetVariable (
+         L"DdrRail",
+         &gRK3576GpuRailVariableGuid,
+         EFI_VARIABLE_BOOTSERVICE_ACCESS | EFI_VARIABLE_RUNTIME_ACCESS,
+         sizeof (Rail),
+         Rail
+         );
+}
+
 STATIC
 VOID
 GpuRailRun (
@@ -724,6 +800,7 @@ GpuRailRun (
   }
 
   LogVerdict (&Report);
+  DdrRailRun ();
 
   Status = gRT->SetVariable (
                   GPU_RAIL_VARIABLE_NAME,
@@ -833,12 +910,12 @@ RK3576GpuRailSetupVariables (
                   sizeof (Var8),
                   &Var8
                   );
-  ASSERT_EFI_ERROR (Status);
+  SETTING_STORED (Status);
 
   Size   = sizeof (UINT8);
   Status = gRT->GetVariable (L"GpuRail775", &gRK3576DxeFormSetGuid, NULL, &Size, &Var8);
   if (EFI_ERROR (Status) || (Var8 > GPU_RAIL_775_ON)) {
     Status = PcdSet8S (PcdGpuRail775, FixedPcdGet8 (PcdGpuRail775Default));
-    ASSERT_EFI_ERROR (Status);
+    SETTING_STORED (Status);
   }
 }
