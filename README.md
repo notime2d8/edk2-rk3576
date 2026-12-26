@@ -1,99 +1,37 @@
-# edk2-rk3576
+# UEFI firmware for the Anbernic RG Vita Pro
 
-English | [简体中文](README.zh-CN.md)
+EDK2 for the RG Vita Pro (RK3576), so it starts Windows 11 23H2 ARM64 like a
+PC. A fork of [gahingwoo/edk2-rk3576](https://github.com/gahingwoo/edk2-rk3576).
 
-[![SoC](https://img.shields.io/badge/SoC-RK3576-blue)]()
-[![License](https://img.shields.io/badge/license-BSD--2--Clause--Patent-lightgrey)](LICENSE)
-[![Flash](https://img.shields.io/badge/flash-WebUSB%20browser%20tool-informational)](https://flash.gahingwoo.com/)
-[![Docs](https://img.shields.io/badge/docs-edk2--rk3576.gahingwoo.com-informational)](https://edk2-rk3576.gahingwoo.com/)
+> Unofficial, test quality. It runs from a microSD card and leaves the
+> handheld's own storage alone.
 
-UEFI firmware (EDK2 / TianoCore) for Rockchip RK3576 boards. It boots Linux
-the way a PC does, and Windows 11 23H2 on all three boards.
+**To install Windows, use
+[windows-on-rk35xx](https://github.com/notime2d8/windows-on-rk35xx).**
 
-More UEFI firmware maintained by gahingwoo: [uefi.gahingwoo.com](https://uefi.gahingwoo.com/)
+## What it does
 
-```
-BootROM -> U-Boot SPL -> TF-A BL31 -> EDK2 (BL33) -> OS
-```
-
-| Windows 11 on the TaishanPi 3M | Fedora on the CM5-IO |
-|---|---|
-| ![Windows 11 23H2 on the TaishanPi 3M](docs/imgs/tspi3m-win11-desktop.jpg) | ![Fedora GNOME on the CM5-IO](docs/imgs/cm5io-desktop.png) |
-
-## Boards
-
-<!-- generated:boards -->
-
-| Board | Build | Firmware on | Images |
-|---|---|---|---|
-| [ArmSoM CM5-IO](docs/boards/cm5io.md) | `cm5io` | eMMC or SD card | `CM5IO-emmc-edk2-<ver>.img`, `CM5IO-sdcard-edk2-<ver>.img` |
-| [Radxa ROCK 4D](docs/boards/rock4d.md) | `rock4d` | SPI NOR | `ROCK4D-spi-edk2-<ver>.img` |
-| [JLCLab (LCKFB) TaishanPi 3M](docs/boards/tspi3m.md) | `tspi3m` | eMMC or SD card | `TaishanPi3M-emmc-edk2-<ver>.img`, `TaishanPi3M-sdcard-edk2-<ver>.img` |
-
-<!-- /generated -->
-
-What has run, on one unit of each board ([testing](docs/dev/testing.md)):
-
-- ROCK 4D: Linux (Fedora from NVMe), Windows 11 23H2 from NVMe with GPU,
-  Ethernet, audio, NPU.
-- CM5-IO: Linux (Fedora from NVMe), Windows 11 23H2 desktop from the eMMC.
-- TaishanPi 3M: Windows 11 23H2 with GPU, DSI touch screen, audio,
-  Bluetooth, NPU; Armbian edge [with limits](docs/linux.md#jlclab-lckfb-taishanpi-3m).
-
-What each build contains: [board features](docs/BOARD-FEATURES.md).
-Serial console: 1500000 8N1.
-
-## Get started
-
-1. Download an image: the
-   [latest release](https://github.com/gahingwoo/edk2-rk3576/releases/latest)
-   (0.6.2), or the [`ci` build](docs/flash.md#the-rolling-ci-build) of `main`.
-2. Write it ([flashing](docs/flash.md)) with
-   [Maskrom Studio](https://github.com/gahingwoo/maskrom-studio),
-   [flash.gahingwoo.com](https://flash.gahingwoo.com/) (Chrome or Edge) or
-   `rkdeveloptool`.
-3. Install an OS: [Windows](docs/windows.md) (23H2 only; RK3576 is ARMv8.0)
-   or [Linux](docs/linux.md). Armbian with its own U-Boot, once from the boot
-   manager: [Armbian (U-Boot)](docs/armbian-boot.md).
-4. Problems: [troubleshooting](docs/troubleshooting.md),
-   [known issues](docs/known-issues.md).
-
-Firmware features (Chinese menus, screenshots, debug report, Reset All
-Settings, NTP clock, on-screen keyboard): [firmware menus](docs/firmware-menus.md).
-Pictures: [gallery](docs/gallery.md).
-
-## Related projects
-
-| Repository | What |
-|---|---|
-| [woa-rockchip](https://github.com/gahingwoo/woa-rockchip) | Windows drivers and the WinPE install image |
-| [wddm-mali](https://github.com/gahingwoo/wddm-mali) | Windows GPU and display driver for the Mali-G52 |
-| [woa-rk3576-npu](https://github.com/gahingwoo/woa-rk3576-npu) | Windows NPU driver and the charsiu LLM runtime |
-| [maskrom-studio](https://github.com/gahingwoo/maskrom-studio) | Desktop app: firmware, Windows without a USB stick, back to Armbian or the factory image |
-| [edk2-webflash](https://github.com/gahingwoo/edk2-webflash) | The browser flasher at flash.gahingwoo.com |
+- Upright screen and boot logo, HDMI, D-pad and buttons in the setup menu.
+- Battery and charging, also under Windows; a charge screen when switched off.
+- USB-C: charging at 9 V, USB host, DisplayPort.
+- Both microSD slots at UHS-I speed.
+- ACPI for every part Windows uses: controls, touch, sensors, sound, Wi-Fi,
+  Bluetooth, NPU, video decoder, temperatures, CPU and GPU speed.
 
 ## Build
 
 ```bash
 scripts/setup-host.sh
-scripts/build.sh   cm5io      # or rock4d, tspi3m
-scripts/package.sh cm5io      # -> out/CM5IO/
+scripts/build-spl.sh vitapro
+scripts/build.sh vitapro
+scripts/package.sh vitapro
 ```
 
-[Building](docs/dev/building.md) · [Architecture](docs/dev/architecture.md) ·
-[Image layout](docs/dev/image-layout.md) · [Hardware](docs/dev/hardware.md) ·
-[ACPI](docs/dev/acpi.md) · [Testing](docs/dev/testing.md) ·
-[Releasing](docs/dev/releasing.md) · [Core patches](patches/README.md) ·
-[History](docs/history/README.md)
+Writing it to a card and more: [docs/boards/vitapro.md](docs/boards/vitapro.md).
 
-## Acknowledgements
+## Thanks and licence
 
-Thanks to [JLC](https://jlc.com/) (嘉立创) for sponsoring the JLCLab (LCKFB)
-TaishanPi 3M, its MIPI DSI screen, the fan and the EC20 4G module, and to
-[ArmSoM](https://www.armsom.org/) for sponsoring the CM5 module and the
-CM5-IO board.
-
-## Licence
-
-BSD-2-Clause-Patent, like TianoCore and edk2-rockchip. Code taken from Linux,
-U-Boot and Rockchip keeps its own licence; [LICENSE](LICENSE) lists those files.
+The RK3576 port is by [gahingwoo](https://github.com/gahingwoo) and the
+edk2-rk3576 contributors. Hardware references: the vendor's Android kernel and
+Armbian. BSD-2-Clause-Patent ([LICENSE](LICENSE)); imported code keeps its own
+terms.

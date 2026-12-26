@@ -15,7 +15,7 @@ BootROM -> U-Boot SPL -> TF-A BL31 -> EDK2 (BL33) -> OS
 - The SPL loads one FIT: BL31, EDK2, a DTB for itself and, on SD and eMMC,
   the UEFI variable store ([image layout](image-layout.md)).
 - BL31 is the open-source TF-A v2.14.0 (`binaries/bl31.elf`); Rockchip's
-  BL31 is used only when that file is absent.
+  BL31 is not used.
 - EDK2 runs as BL33 at EL2 from `0x40800000`.
 
 The prebuilt inputs and how each was built are in
