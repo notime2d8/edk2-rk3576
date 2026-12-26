@@ -27,6 +27,7 @@
 #include <Library/RkAtagsLib.h>
 #include <Library/UefiBootServicesTableLib.h>
 #include <Library/UefiLib.h>
+#include <Library/UefiRuntimeServicesTableLib.h>
 #include <Library/UefiRuntimeLib.h>
 #include <Protocol/DiskIo.h>
 #include <Protocol/LoadedImage.h>
@@ -50,6 +51,7 @@ STATIC FVB_RK_BOOT_DEVICE  mFvbSecondaryRkBootDevices[] = {
 
 STATIC EFI_EVENT         mFvbVirtualAddrChangeEvent;
 STATIC BOOLEAN           mFvbNvFromFit;     // FvbOffset is the FIT's nvdata image
+STATIC BOOLEAN           mDiskStoreKept;    // the medium keeps what is written
 STATIC FVB_DEVICE        *mFvbDevice;
 STATIC CONST FVB_DEVICE  mRkFvbFlashInstanceTemplate = {
   NULL,  // SpiFlashProtocol ... NEED TO BE FILLED
@@ -2093,6 +2095,44 @@ FvbConfigureFlashInstance (
   return Status;
 }
 
+/**
+  Read the store on the medium into Buffer (FvbSize bytes).
+**/
+STATIC
+EFI_STATUS
+FvbDiskReadNvData (
+  IN  EFI_DEVICE_PATH_PROTOCOL  *Device,
+  IN  UINT32                    MediaId,
+  OUT VOID                      *Buffer
+  )
+{
+  EFI_STATUS            Status;
+  EFI_DISK_IO_PROTOCOL  *DiskIo;
+  EFI_HANDLE            Handle;
+
+  Status = gBS->LocateDevicePath (&gEfiDiskIoProtocolGuid, &Device, &Handle);
+  if (EFI_ERROR (Status)) {
+    return Status;
+  }
+
+  Status = gBS->HandleProtocol (Handle, &gEfiDiskIoProtocolGuid, (VOID **)&DiskIo);
+  if (EFI_ERROR (Status)) {
+    return Status;
+  }
+
+  return DiskIo->ReadDisk (
+                   DiskIo,
+                   MediaId,
+                   GET_DATA_OFFSET (
+                     mFvbDevice->FvbOffset,
+                     mFvbDevice->StartLba,
+                     mFvbDevice->Media.BlockSize
+                     ),
+                   mFvbDevice->FvbSize,
+                   Buffer
+                   );
+}
+
 STATIC
 EFI_STATUS
 FvbDiskDumpNvData (
@@ -2139,6 +2179,43 @@ FvbDiskDumpNvData (
   return Status;
 }
 
+/**
+  TRUE if the boot medium now holds a different store than the one this boot
+  loaded or last saved: the card was changed while the firmware ran.
+
+  The off-mode charge screen makes that easy: it can run for hours with the
+  settings of the card that started it.  Those settings must not be used for
+  the other card's OS, nor be written over its own.
+
+  A medium that cannot be read, or that did not keep the first dump (see
+  mDiskStoreKept), says nothing: FALSE.
+**/
+STATIC
+BOOLEAN
+FvbDiskStoreChanged (
+  VOID
+  )
+{
+  EFI_STATUS  Status;
+  VOID        *Buffer;
+  UINT32      Crc;
+
+  if ((mFvbDevice->DiskDevice == NULL) || !mDiskStoreKept) {
+    return FALSE;
+  }
+
+  Buffer = AllocatePool (mFvbDevice->FvbSize);
+  if (Buffer == NULL) {
+    return FALSE;
+  }
+
+  Status = FvbDiskReadNvData (mFvbDevice->DiskDevice, mFvbDevice->DiskMediaId, Buffer);
+  Crc    = EFI_ERROR (Status) ? 0 : CalculateCrc32 (Buffer, mFvbDevice->FvbSize);
+  FreePool (Buffer);
+
+  return !EFI_ERROR (Status) && (Crc != mFvbDevice->DiskCrc);
+}
+
 STATIC
 VOID
 FvbDiskNvDumpHandler (
@@ -2162,6 +2239,11 @@ FvbDiskNvDumpHandler (
   }
 
   if (!mFvbDevice->DiskDataInvalidated) {
+    return;
+  }
+
+  if (FvbDiskStoreChanged ()) {
+    DEBUG ((DEBUG_WARN, "%a: the boot medium was changed, its variable store is left alone\n", __func__));
     return;
   }
 
@@ -2254,6 +2336,16 @@ FvbReadyToBootEventHandler (
   EFI_STATUS  Status;
   EFI_EVENT   ImageInstallEvent;
   VOID        *ImageRegistration;
+
+  //
+  // Another card than the one that started the firmware: start over with that
+  // card's own firmware and settings, before its OS sees this one's.  The
+  // reset is no charger start, so the charge screen does not come back.
+  //
+  if (FvbDiskStoreChanged ()) {
+    DEBUG ((DEBUG_WARN, "%a: the boot medium was changed, restarting from it\n", __func__));
+    gRT->ResetSystem (EfiResetCold, EFI_SUCCESS, 0, NULL);
+  }
 
   Status = gBS->CreateEvent (
                   EVT_NOTIFY_SIGNAL,
@@ -2474,6 +2566,7 @@ FvbProcessBootDiskDeviceHandle (
   EFI_DEVICE_PATH_PROTOCOL  *Device         = NULL;
   CHAR16                    *DevicePathText = NULL;
   UINT64                    NvDataOffset;
+  VOID                      *Readback;
 
   if (!FvbCheckRkBootDeviceSupported (Handle, BootDevice)) {
     return;
@@ -2568,6 +2661,27 @@ FvbProcessBootDiskDeviceHandle (
 
   mFvbDevice->DiskDevice  = Device;
   mFvbDevice->DiskMediaId = BlkIo->Media->MediaId;
+
+  //
+  // Trust FvbDiskStoreChanged() only on a medium that gives back what was
+  // just written.  One that does not would look changed at every start.
+  // The store is loaded from the medium only with an nvdata image (above).
+  //
+  if (mFvbNvFromFit) {
+    mDiskStoreKept = TRUE;
+    Readback       = AllocatePool (mFvbDevice->FvbSize);
+    if (  (Readback == NULL)
+       || EFI_ERROR (FvbDiskReadNvData (Device, mFvbDevice->DiskMediaId, Readback))
+       || (CalculateCrc32 (Readback, mFvbDevice->FvbSize) != mFvbDevice->DiskCrc))
+    {
+      mDiskStoreKept = FALSE;
+      DEBUG ((DEBUG_WARN, "%a: [%s] the store does not read back as written\n", __func__, DevicePathText));
+    }
+
+    if (Readback != NULL) {
+      FreePool (Readback);
+    }
+  }
 
 Exit:
   if ((Device != NULL) && (mFvbDevice->DiskDevice != Device)) {
