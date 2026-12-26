@@ -31,6 +31,7 @@
 // than 1% over the bus limit.
 //
 
+#if !defined (BOARD_I2C3_ONLY) || defined (BOARD_I2C0_ENABLE)
   // I2C0: SoC internal bus (DP/AUX or debug; usually disabled on carrier boards)
   Device (I2C0) {
     Name (_HID, "RKCP3001")
@@ -58,6 +59,8 @@
     Method (_STA) { Return (0xf) }
   }
 
+#endif
+#if !defined (BOARD_I2C3_ONLY) || defined (BOARD_I2C1_ENABLE)
   Device (I2C1) {
     Name (_HID, "RKCP3001")
     Name (_CID, "PRP0001")
@@ -84,6 +87,8 @@
     Method (_STA) { Return (0xf) }
   }
 
+#endif
+#if !defined (BOARD_I2C3_ONLY) || defined (BOARD_I2C2_ENABLE)
   Device (I2C2) {
     Name (_HID, "RKCP3001")
     Name (_CID, "PRP0001")
@@ -109,6 +114,8 @@
     })
     Method (_STA) { Return (0xf) }
   }
+
+#endif
 
   Device (I2C3) {
     Name (_HID, "RKCP3001")
@@ -136,6 +143,7 @@
     Method (_STA) { Return (0xf) }
   }
 
+#ifndef BOARD_I2C3_ONLY
   Device (I2C4) {
     Name (_HID, "RKCP3001")
     Name (_CID, "PRP0001")
@@ -292,3 +300,4 @@
     })
     Method (_STA) { Return (0xf) }
   }
+#endif
