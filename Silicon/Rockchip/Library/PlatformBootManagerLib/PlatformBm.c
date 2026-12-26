@@ -38,6 +38,7 @@
 #include <Protocol/PciIo.h>
 #include <Protocol/PciRootBridgeIo.h>
 #include <Protocol/PlatformBootManager.h>
+#include <Protocol/RockchipChargeScreen.h>
 #include <Protocol/SimpleTextIn.h>
 #include <Guid/BootDiscoveryPolicy.h>
 #include <Guid/EventGroup.h>
@@ -47,6 +48,7 @@
 #include <Protocol/FirmwareVolume2.h>
 
 #include "PlatformBm.h"
+#include "BootProgress.h"
 
 #define BOOT_PROMPT  L"Setup (ESC/F2)   Shell (F1)   Reset to MaskROM (F4)   Continue (Enter)"
 //
@@ -127,7 +129,7 @@ PlatformHasTouchKeys (
 /**
   The boot prompt for under the logo, in the platform language.
 
-  BootLogoUpdateProgress () centres its title as StrLen () narrow cells.  A
+  PlatformBmUpdateProgress () centres its title as StrLen () narrow cells.  A
   wide character takes two, and the \wide / \narrow markers take none, so
   the string is given as many leading NARROW_CHARs (drawn as nothing) as it
   has wide characters beyond its markers, and is centred again.
@@ -641,9 +643,14 @@ PlatformRegisterFvBootOption (
                   );
 
   if (OptionIndex == -1) {
+    //
+    // Not an assert, which stops the board: a full or damaged variable store
+    // can refuse this at every start, and setup is where it is put right.
+    //
     Status = EfiBootManagerAddLoadOptionVariable (&NewOption, MAX_UINTN);
-    ASSERT_EFI_ERROR (Status);
-    if (Key != NULL) {
+    if (EFI_ERROR (Status)) {
+      DEBUG ((DEBUG_ERROR, "%a: could not add \"%s\": %r\n", __func__, Description, Status));
+    } else if (Key != NULL) {
       Status = EfiBootManagerAddKeyOptionVariable (
                  NULL,
                  (UINT16)NewOption.OptionNumber,
@@ -651,7 +658,9 @@ PlatformRegisterFvBootOption (
                  Key,
                  NULL
                  );
-      ASSERT (Status == EFI_SUCCESS || Status == EFI_ALREADY_STARTED);
+      if (EFI_ERROR (Status) && (Status != EFI_ALREADY_STARTED)) {
+        DEBUG ((DEBUG_ERROR, "%a: no key for \"%s\": %r\n", __func__, Description, Status));
+      }
     }
   }
 
@@ -955,23 +964,30 @@ PlatformRegisterOptionsAndKeys (
   Esc.ScanCode    = SCAN_ESC;
   Esc.UnicodeChar = CHAR_NULL;
   Status          = EfiBootManagerGetBootManagerMenu (&BootOption);
-  ASSERT_EFI_ERROR (Status);
-  Status = EfiBootManagerAddKeyOptionVariable (
-             NULL,
-             (UINT16)BootOption.OptionNumber,
-             0,
-             &F2,
-             NULL
-             );
-  ASSERT (Status == EFI_SUCCESS || Status == EFI_ALREADY_STARTED);
-  Status = EfiBootManagerAddKeyOptionVariable (
-             NULL,
-             (UINT16)BootOption.OptionNumber,
-             0,
-             &Esc,
-             NULL
-             );
-  ASSERT (Status == EFI_SUCCESS || Status == EFI_ALREADY_STARTED);
+  if (!EFI_ERROR (Status)) {
+    Status = EfiBootManagerAddKeyOptionVariable (
+               NULL,
+               (UINT16)BootOption.OptionNumber,
+               0,
+               &F2,
+               NULL
+               );
+    if (!EFI_ERROR (Status) || (Status == EFI_ALREADY_STARTED)) {
+      Status = EfiBootManagerAddKeyOptionVariable (
+                 NULL,
+                 (UINT16)BootOption.OptionNumber,
+                 0,
+                 &Esc,
+                 NULL
+                 );
+    }
+
+    EfiBootManagerFreeLoadOption (&BootOption);
+  }
+
+  if (EFI_ERROR (Status) && (Status != EFI_ALREADY_STARTED)) {
+    DEBUG ((DEBUG_ERROR, "%a: no keys for setup: %r\n", __func__, Status));
+  }
 
   //
   // Register UEFI Shell
@@ -1184,6 +1200,22 @@ PlatformSyncArmbianOnceOption (
 //
 
 /**
+  Run the board's charge screen, if it has one.
+**/
+STATIC
+VOID
+PlatformRunChargeScreen (
+  VOID
+  )
+{
+  ROCKCHIP_CHARGE_SCREEN_PROTOCOL  *ChargeScreen;
+
+  if (!EFI_ERROR (gBS->LocateProtocol (&gRockchipChargeScreenProtocolGuid, NULL, (VOID **)&ChargeScreen))) {
+    ChargeScreen->Run (ChargeScreen);
+  }
+}
+
+/**
   Do the platform init, can be customized by OEM/IBV
   Possible things that can be done in PlatformBootManagerBeforeConsole:
   > Update console variable: 1. include hot-plug devices;
@@ -1210,6 +1242,14 @@ PlatformBootManagerBeforeConsole (
   // Dispatch deferred images after EndOfDxe event.
   //
   EfiBootManagerDispatchDeferredImages ();
+
+  //
+  // A board's off-mode charge screen (RockchipChargeScreen.h): when a
+  // charger started the board, it charges here and comes back only when
+  // the OS is to start.  Before USB and the consoles are connected, so a
+  // charge-only start does not spend power on them.
+  //
+  PlatformRunChargeScreen ();
 
   //
   // Add the hardcoded short-form USB keyboard device path to ConIn.
@@ -1604,6 +1644,103 @@ PlatformDemoteNetworkBootOptions (
   > Dispatch additional option roms
   > Special boot: e.g.: USB boot, enter UI
 **/
+//
+// Rk806BootRecord (Rk806I2cPowerOffDxe): only what is read here.
+//
+#define RK806_RECORD_NAME       L"Rk806BootRecord"
+#define RK806_RECORD_SIGNATURE  SIGNATURE_32 ('R', '8', '0', '6')
+#define RK806_RECORD_SIZE       12
+#define RK806_RECORD_OVERHEAT   BIT7
+#define OVERHEAT_NOTICE_S       10
+
+STATIC EFI_GUID  mRk806RecordGuid = {
+  0xc5f2121d, 0xb3c8, 0x45fe, { 0x95, 0xab, 0x6e, 0xea, 0x14, 0x1e, 0x45, 0x7f }
+};
+
+STATIC CONST CHAR16  *mOverheatText[] = {
+  L"The system overheated.",
+  L"",
+  L"Its thermal protection restarted it. It will now switch off",
+  L"instead of starting again while it is still hot.",
+  L"",
+  L"Let it cool down, then press the power button."
+};
+
+/**
+  After a reset by the thermal shutdown (Rk806I2cPowerOffDxe says so in
+  Rk806BootRecord): say on the screen what happened and switch the board
+  off instead of starting the OS.  Returns if that was not the case, or if
+  the board is still on after the shutdown call.
+**/
+STATIC
+VOID
+PlatformOverheatNotice (
+  VOID
+  )
+{
+  EFI_SIMPLE_TEXT_OUTPUT_PROTOCOL  *Out;
+  UINT8                            Record[RK806_RECORD_SIZE];
+  UINTN                            Size;
+  UINTN                            Columns;
+  UINTN                            Rows;
+  UINTN                            Width;
+  UINTN                            Column;
+  UINTN                            Row;
+  UINTN                            Index;
+  UINTN                            Seconds;
+  CHAR16                           Line[80];
+
+  Size = sizeof (Record);
+  if (EFI_ERROR (gRT->GetVariable (RK806_RECORD_NAME, &mRk806RecordGuid, NULL, &Size, Record)) ||
+      (Size != sizeof (Record)) ||
+      (ReadUnaligned32 ((UINT32 *)Record) != RK806_RECORD_SIGNATURE) ||
+      ((Record[4] & RK806_RECORD_OVERHEAT) == 0))
+  {
+    return;
+  }
+
+  DEBUG ((DEBUG_ERROR, "PlatformBm: the last reset was the thermal shutdown, switching off\n"));
+
+  Out = gST->ConOut;
+  if (Out != NULL) {
+    Width = 0;
+    for (Index = 0; Index < ARRAY_SIZE (mOverheatText); Index++) {
+      Width = MAX (Width, StrLen (mOverheatText[Index]));
+    }
+
+    if (EFI_ERROR (Out->QueryMode (Out, (UINTN)Out->Mode->Mode, &Columns, &Rows))) {
+      Columns = 80;
+      Rows    = 25;
+    }
+
+    Column = (Columns > Width) ? (Columns - Width) / 2 : 0;
+    Row    = (Rows > ARRAY_SIZE (mOverheatText) + 2) ? (Rows - ARRAY_SIZE (mOverheatText) - 2) / 2 : 0;
+
+    Out->EnableCursor (Out, FALSE);
+    Out->SetAttribute (Out, EFI_TEXT_ATTR (EFI_LIGHTGRAY, EFI_BLACK));
+    Out->ClearScreen (Out);
+    for (Index = 0; Index < ARRAY_SIZE (mOverheatText); Index++) {
+      Out->SetAttribute (Out, EFI_TEXT_ATTR ((Index == 0) ? EFI_LIGHTRED : EFI_LIGHTGRAY, EFI_BLACK));
+      Out->SetCursorPosition (Out, Column, Row + Index);
+      Out->OutputString (Out, (CHAR16 *)mOverheatText[Index]);
+    }
+
+    Out->SetAttribute (Out, EFI_TEXT_ATTR (EFI_LIGHTGRAY, EFI_BLACK));
+    for (Seconds = OVERHEAT_NOTICE_S; Seconds > 0; Seconds--) {
+      UnicodeSPrint (Line, sizeof (Line), L"Switching off in %2u s", (UINT32)Seconds);
+      Out->SetCursorPosition (Out, Column, Row + ARRAY_SIZE (mOverheatText) + 1);
+      Out->OutputString (Out, Line);
+      gBS->Stall (1000 * 1000);
+    }
+  }
+
+  gRT->ResetSystem (EfiResetShutdown, EFI_SUCCESS, 0, NULL);
+  DEBUG ((DEBUG_ERROR, "PlatformBm: still on after the overheat shutdown, starting as usual\n"));
+  if (Out != NULL) {
+    Out->ClearScreen (Out);
+  }
+}
+
 VOID
 EFIAPI
 PlatformBootManagerAfterConsole (
@@ -1619,6 +1756,12 @@ PlatformBootManagerAfterConsole (
   EfiEventGroupSignal (&gRockchipEventPlatformBmAfterConsoleGuid);
 
   FirmwareVerLength = StrLen (PcdGetPtr (PcdFirmwareVersionString));
+
+  //
+  // Reset by the thermal shutdown: say so and switch off.  Before anything
+  // else that waits or draws.
+  //
+  PlatformOverheatNotice ();
 
   //
   // First boot with a screen, on a board that offers Max: ask once which
@@ -1787,6 +1930,114 @@ PlatformBootManagerAfterConsole (
 }
 
 /**
+  BootLogoUpdateProgress () of MdeModulePkg with a bar that reaches the
+  right edge: the blocks come from BpBlock () (BootProgress.h) instead of
+  being HorizontalResolution / 100 pixels each, rounded down.  The rest,
+  the clearing, the place of the bar and the title, is the same.
+
+  @param TitleForeground  Foreground color of the title.
+  @param TitleBackground  Background color of the title.
+  @param Title            The title, centred as StrLen () narrow cells.
+  @param ProgressColor    Color of the bar.
+  @param Progress         Progress, 0 - 100.
+  @param PreviousValue    Progress drawn before; its blocks are not drawn
+                          again.
+
+  @retval EFI_SUCCESS            Drawn.
+  @retval EFI_INVALID_PARAMETER  Progress is over 100.
+  @retval EFI_UNSUPPORTED        The console has no GOP.
+**/
+STATIC
+EFI_STATUS
+PlatformBmUpdateProgress (
+  IN EFI_GRAPHICS_OUTPUT_BLT_PIXEL  TitleForeground,
+  IN EFI_GRAPHICS_OUTPUT_BLT_PIXEL  TitleBackground,
+  IN CHAR16                         *Title,
+  IN EFI_GRAPHICS_OUTPUT_BLT_PIXEL  ProgressColor,
+  IN UINTN                          Progress,
+  IN UINTN                          PreviousValue
+  )
+{
+  EFI_STATUS                     Status;
+  EFI_GRAPHICS_OUTPUT_PROTOCOL   *GraphicsOutput;
+  UINT32                         SizeOfX;
+  UINT32                         SizeOfY;
+  EFI_GRAPHICS_OUTPUT_BLT_PIXEL  Color;
+  UINTN                          BlockHeight;
+  UINTN                          PosY;
+  UINTN                          Index;
+  bp_u32                         BlockX;
+  bp_u32                         BlockW;
+
+  if (Progress > BP_BLOCKS) {
+    return EFI_INVALID_PARAMETER;
+  }
+
+  Status = gBS->HandleProtocol (gST->ConsoleOutHandle, &gEfiGraphicsOutputProtocolGuid, (VOID **)&GraphicsOutput);
+  if (EFI_ERROR (Status)) {
+    return EFI_UNSUPPORTED;
+  }
+
+  SizeOfX = GraphicsOutput->Mode->Info->HorizontalResolution;
+  SizeOfY = GraphicsOutput->Mode->Info->VerticalResolution;
+  if ((SizeOfY < 50) || (SizeOfY * 48 / 50 < EFI_GLYPH_HEIGHT + 1)) {
+    return EFI_UNSUPPORTED;
+  }
+
+  BlockHeight = SizeOfY / 50;
+  PosY        = SizeOfY * 48 / 50;
+
+  if (Progress == 0) {
+    //
+    // Clear progress area
+    //
+    SetMem (&Color, sizeof (EFI_GRAPHICS_OUTPUT_BLT_PIXEL), 0x0);
+    GraphicsOutput->Blt (
+                      GraphicsOutput,
+                      &Color,
+                      EfiBltVideoFill,
+                      0,
+                      0,
+                      0,
+                      PosY - EFI_GLYPH_HEIGHT - 1,
+                      SizeOfX,
+                      SizeOfY - (PosY - EFI_GLYPH_HEIGHT - 1),
+                      SizeOfX * sizeof (EFI_GRAPHICS_OUTPUT_BLT_PIXEL)
+                      );
+  }
+
+  for (Index = PreviousValue; Index < Progress; Index++) {
+    BpBlock (SizeOfX, (bp_u32)Index, &BlockX, &BlockW);
+    if (BlockW == 0) {
+      continue;
+    }
+
+    GraphicsOutput->Blt (
+                      GraphicsOutput,
+                      &ProgressColor,
+                      EfiBltVideoFill,
+                      0,
+                      0,
+                      BlockX,
+                      PosY,
+                      BlockW,
+                      BlockHeight,
+                      0
+                      );
+  }
+
+  PrintXY (
+    (SizeOfX - StrLen (Title) * EFI_GLYPH_WIDTH) / 2,
+    PosY - EFI_GLYPH_HEIGHT - 1,
+    &TitleForeground,
+    &TitleBackground,
+    Title
+    );
+
+  return EFI_SUCCESS;
+}
+
+/**
   This function is called each second during the boot manager waits the
   timeout.
 
@@ -1808,7 +2059,7 @@ PlatformBootManagerWaitCallback (
   Black.Raw = 0x00000000;
   White.Raw = 0x00FFFFFF;
 
-  Status = BootLogoUpdateProgress (
+  Status = PlatformBmUpdateProgress (
              White.Pixel,
              Black.Pixel,
              (CHAR16 *)PlatformBmLogoPrompt (),

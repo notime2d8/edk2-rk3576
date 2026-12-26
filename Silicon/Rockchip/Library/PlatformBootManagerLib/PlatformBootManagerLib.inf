@@ -33,6 +33,7 @@
   OsPicker.c
   PlatformBm.c
   PlatformBm.h
+  BootProgress.h
   PlatformBmStrings.uni
   WindowsBcd.h
   WindowsBootPlan.h
@@ -81,6 +82,7 @@
   gEfiMdePkgTokenSpaceGuid.PcdUartDefaultParity
   gEfiMdePkgTokenSpaceGuid.PcdUartDefaultStopBits
   gEfiMdeModulePkgTokenSpaceGuid.PcdBootDiscoveryPolicy
+  gRK3576TokenSpaceGuid.PcdCPUBClusterClockHz
   gRockchipTokenSpaceGuid.PcdDefaultBootOs
   gRockchipTokenSpaceGuid.PcdOsPickerTimeout
 
@@ -105,6 +107,7 @@
   gRockchipFullResetFileGuid
   gRockchipArmbianOnceFileGuid
   gRK3576DxeFormSetGuid
+  gEfiConsoleInDeviceGuid
   gRockchipBootSettingsFormSetGuid
   gEfiIfrTianoGuid
   gEfiIfrFrontPageGuid                  ## formset class: listed on the front page
@@ -129,4 +132,5 @@
   gEsrtManagementProtocolGuid
   gEfiSmbiosProtocolGuid
   gPlatformBootManagerProtocolGuid
+  gRockchipChargeScreenProtocolGuid
   gOhciDeviceProtocolGuid
