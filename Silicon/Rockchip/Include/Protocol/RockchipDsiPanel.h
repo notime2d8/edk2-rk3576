@@ -66,6 +66,14 @@ struct _ROCKCHIP_DSI_PANEL_PROTOCOL {
   // shows.  RK3576AcpiPlatformDxe tells the OS about the backlight only then.
   //
   BOOLEAN                       GopPrimary;
+  //
+  // Optional.  TRUE: after the init sequence, DwMipiDsi2Lib reads the
+  // panel's ID registers (DCS 0x0A, 0xDA-0xDC, 0x04 and, after the 0xB0 0x04
+  // manufacturer unlock, the generic 0xBF device code) and publishes them in
+  // the volatile variable PanelIdRecord.  A read that times out is recorded
+  // and the panel start goes on.
+  //
+  BOOLEAN                       ReadPanelId;
 };
 
 extern EFI_GUID  gRockchipDsiPanelProtocolGuid;

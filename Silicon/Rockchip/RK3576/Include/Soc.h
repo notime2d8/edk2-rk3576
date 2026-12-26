@@ -141,6 +141,15 @@ extern "C" {
 #define CRU_CLKSEL_CON(n)   (CRU_BASE + 0x300 + (n) * 4)
 #define CRU_SOFTRST_CON(n)  (CRU_BASE + 0xA00 + (n) * 4)
 
+/*
+ * Hardware spinlocks (hwlock: hwspinlock@2ab00000), 64 registers. aclk_spinlock
+ * and SRST_A_SPINLOCK are bit 4 of these two registers.
+ */
+#define HWSPINLOCK_BASE         0x2AB00000UL
+#define HWSPINLOCK_CLKGATE_CON  CRU_CLKGATE_CON (19)
+#define HWSPINLOCK_SOFTRST_CON  CRU_SOFTRST_CON (19)
+#define HWSPINLOCK_CRU_BIT      (1U << 4)
+
 /* PHP CRU domain (PCIe/SATA combo PHY clocks), offset 0x8000 from CRU_BASE */
 #define PHP_CRU_BASE             (CRU_BASE + 0x8000)
 #define PHP_CRU_CLKGATE_CON(n)   (PHP_CRU_BASE + 0x800 + (n) * 4)

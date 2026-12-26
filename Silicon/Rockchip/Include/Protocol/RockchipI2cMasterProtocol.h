@@ -16,7 +16,19 @@
 
 typedef struct {
   UINT8    Bus;
+  //
+  // The hardware spinlock that I2cDxe takes for each request on this bus at
+  // runtime (PcdI2cRuntimeHwLockAddress), or 0: none, or it failed the test
+  // at boot.  ACPI code that drives the controller must take it too, and must
+  // be hidden when this is 0.  A write of a user number takes a free lock and
+  // is ignored by a held one; 0 frees it.
+  //
+  UINTN    RuntimeHwLock;
 } ROCKCHIP_I2C_MASTER_PROTOCOL;
+
+#define ROCKCHIP_I2C_HWLOCK_FIRMWARE  1
+#define ROCKCHIP_I2C_HWLOCK_ACPI      2
+#define ROCKCHIP_I2C_HWLOCK_MASK      0xF
 
 extern EFI_GUID  gRockchipI2cMasterProtocolGuid;
 

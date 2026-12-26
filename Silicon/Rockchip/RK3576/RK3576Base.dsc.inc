@@ -192,6 +192,8 @@
   SerialPortLib|Silicon/Rockchip/Library/Dw8250SerialPortLib/Dw8250SerialPortLib.inf
 
 [LibraryClasses.common]
+  Rk3576Sai1Lib|Silicon/Rockchip/RK3576/Library/Rk3576Sai1Lib/Rk3576Sai1Lib.inf
+
   # Custom reset handler
   ResetSystemLib|Silicon/Rockchip/RK3576/Library/ResetSystemLib/ResetSystemLib.inf
 
@@ -232,6 +234,7 @@
   OtpLib|Silicon/Rockchip/RK3576/Library/OtpLib/OtpLib.inf
   GpioLib|Silicon/Rockchip/RK3576/Library/GpioLib/GpioLib.inf
   Rk3576PwmLib|Silicon/Rockchip/RK3576/Library/Rk3576PwmLib/Rk3576PwmLib.inf
+  Rk3576UsbDpPhyLib|Silicon/Rockchip/RK3576/Library/Rk3576UsbDpPhyLib/Rk3576UsbDpPhyLib.inf
   Rk3576TsadcLib|Silicon/Rockchip/RK3576/Library/Rk3576TsadcLib/Rk3576TsadcLib.inf
   Rk3576Fusb302Lib|Silicon/Rockchip/RK3576/Library/Rk3576Fusb302Lib/Rk3576Fusb302Lib.inf
 
@@ -325,7 +328,14 @@
   # Debug output (override RELEASE defaults to keep INFO visible)
   gEfiMdePkgTokenSpaceGuid.PcdDebugPrintErrorLevel|0x80000042
   gEfiMdePkgTokenSpaceGuid.PcdFixedDebugPrintErrorLevel|0x80000042
-  gEfiMdePkgTokenSpaceGuid.PcdDebugPropertyMask|0x2F
+  #
+  # 0x0F: asserts and DEBUG() print on the serial console, and an assert
+  # does not stop the board (0x20, the dead loop, is off).  These are the
+  # images users flash: a failed assert before the console is up was a
+  # start without a picture, every time, with a reflash as the way out.
+  # The RK3588 release images run with 0x00, no asserts at all.
+  #
+  gEfiMdePkgTokenSpaceGuid.PcdDebugPropertyMask|0x0F
 
   # I2C.  The RK3588 chain set 198 MHz; on RK3576 clk_i2cN muxes from
   # mux_200m_100m_50m_24m_p (mainline clk-rk3576.c) and comes out of reset on
@@ -470,14 +480,20 @@
   #
   # CPU idle states (setup option, backs PcdAcpiCpuIdleStates below): off,
   # which installs the WFI-only _LPI table (AcpiTables/CpuIdleWfi.asl) that
-  # Windows needs for a sane "% Processor Utility".  On adds core power-down
-  # through PSCI CPU_SUSPEND (AcpiTables/CpuIdle.asl, "RKLPI"), and that
-  # does not boot Windows: on 2026-11-26 Windows 11 23H2 bugchecked at boot
-  # with HAL_INITIALIZATION_FAILED (0x5C) 0x113, 0x21, 0xFFFFF79C0001C1F8, 0
-  # on the TaishanPi 3M and on the ROCK 4D (CpuIdle.asl has the details).
-  # Keep it off until RKLPI is fixed.
+  # Windows needs for a sane "% Processor Utility".  "Core power-down" (1)
+  # adds core power-down through PSCI CPU_SUSPEND (AcpiTables/CpuIdle.asl,
+  # "RKLPI") and the CSRT always-on timer (AcpiTables/Csrt.aslc).  Without
+  # the HalExtRk3576Timer HAL extension installed in Windows, Windows still
+  # bugchecks with HAL_INITIALIZATION_FAILED (0x5C) 0x113, 0x21: its idle
+  # path needs an always-on timer and finds none (CpuIdle.asl has the
+  # details).  Keep it off until the extension is installed.
   #
   gRK3576TokenSpaceGuid.PcdAcpiCpuIdleStatesDefault|0
+  #
+  # Modern Standby (setup option, backs PcdAcpiS0LowPowerIdle below): off.
+  # On sets FADT LOW_POWER_S0_IDLE_CAPABLE.
+  #
+  gRK3576TokenSpaceGuid.PcdAcpiS0LowPowerIdleDefault|0
   #
   # CPU maximum frequency (setup option, backs PcdCpuMaxFreq below): hidden
   # unless a board sets PcdCpuMaxFreqSupported, and the default rates when
@@ -515,6 +531,9 @@
   # Shown only where a board sets PcdUsbcDpSupported (docs/usbc-dp.md).
   #
   gRK3576TokenSpaceGuid.PcdUsbcDpDefault|0
+  # USB-C SuperSpeed either way up (setup option, backs PcdUsbcSsFlip
+  # below): off.  Shown only where a board sets PcdUsbcSsFlipSupported.
+  gRK3576TokenSpaceGuid.PcdUsbcSsFlipDefault|0
   # SDIO Wi-Fi for an ACPI OS (setup option, backs PcdAcpiSdioWifi below):
   # off.  Shown only where a board sets PcdAcpiSdioWifiSupported.
   #
@@ -534,6 +553,16 @@
   gRK3576TokenSpaceGuid.PcdHwWatchdogDefault|0
   gRK3576TokenSpaceGuid.PcdAcpiPwrKeyDefault|0
   gRK3576TokenSpaceGuid.PcdAcpiLedsDefault|0
+  #
+  # Off-mode charge screen (setup option, backs PcdChargeScreen below):
+  # shown and on only where a board sets PcdChargeScreenSupported and
+  # PcdChargeScreenDefault.  See RK3576.dec.
+  #
+  gRK3576TokenSpaceGuid.PcdChargeScreenDefault|0
+  #
+  # SD card UHS-I test mode (setup option, backs PcdSdUhs below): off.
+  #
+  gRK3576TokenSpaceGuid.PcdSdUhsDefault|0
   #
   # The SARADC and its keys for an ACPI OS (setup option, backs
   # PcdAcpiSaradc below): off unless a board that has the SSDT says
@@ -580,6 +609,7 @@
   gRK3588TokenSpaceGuid.PcdDisplayForceOutputDefault|TRUE
   gRK3588TokenSpaceGuid.PcdDisplayDuplicateOutputDefault|FALSE
   gRK3588TokenSpaceGuid.PcdDisplayRotationDefault|0
+  gRK3588TokenSpaceGuid.PcdDisplayScaleDefault|1
   gRK3588TokenSpaceGuid.PcdHdmiSignalingModeDefault|$(HDMI_SIGNALING_MODE_AUTO)
   # a USB stick, then an SD card, then internal storage (SCREENSHOT_TARGET_ANY)
   gRK3588TokenSpaceGuid.PcdScreenshotTargetDefault|0
@@ -627,6 +657,7 @@
   gRK3576TokenSpaceGuid.PcdAcpiPcieEcamCompatMode|L"AcpiPcieEcamCompatMode"|gRK3576DxeFormSetGuid|0x0|gRK3576TokenSpaceGuid.PcdAcpiPcieEcamCompatModeDefault
   gRK3576TokenSpaceGuid.PcdAcpiFanControl|L"AcpiFanControl"|gRK3576DxeFormSetGuid|0x0|gRK3576TokenSpaceGuid.PcdAcpiFanControlDefault
   gRK3576TokenSpaceGuid.PcdAcpiCpuIdleStates|L"AcpiCpuIdleStates"|gRK3576DxeFormSetGuid|0x0|gRK3576TokenSpaceGuid.PcdAcpiCpuIdleStatesDefault
+  gRK3576TokenSpaceGuid.PcdAcpiS0LowPowerIdle|L"AcpiS0LowPowerIdle"|gRK3576DxeFormSetGuid|0x0|gRK3576TokenSpaceGuid.PcdAcpiS0LowPowerIdleDefault
 
   #
   # CPU
@@ -641,7 +672,7 @@
   #
   # NPU
   #
-  gRK3576TokenSpaceGuid.PcdAcpiNpu|L"AcpiNpu"|gRK3576DxeFormSetGuid|0x0|gRK3576TokenSpaceGuid.PcdAcpiNpuDefault
+  gRK3576TokenSpaceGuid.PcdAcpiNpu|L"NpuPower"|gRK3576DxeFormSetGuid|0x0|gRK3576TokenSpaceGuid.PcdAcpiNpuDefault
 
   #
   # Video decoder
@@ -651,6 +682,7 @@
   # USB-C DisplayPort Alt Mode
   #
   gRK3576TokenSpaceGuid.PcdUsbcDp|L"UsbcDp"|gRK3576DxeFormSetGuid|0x0|gRK3576TokenSpaceGuid.PcdUsbcDpDefault
+  gRK3576TokenSpaceGuid.PcdUsbcSsFlip|L"UsbcSsFlip"|gRK3576DxeFormSetGuid|0x0|gRK3576TokenSpaceGuid.PcdUsbcSsFlipDefault
   # SDIO Wi-Fi
   #
   gRK3576TokenSpaceGuid.PcdAcpiSdioWifi|L"AcpiSdioWifi"|gRK3576DxeFormSetGuid|0x0|gRK3576TokenSpaceGuid.PcdAcpiSdioWifiDefault
@@ -665,6 +697,8 @@
   gRK3576TokenSpaceGuid.PcdHwWatchdog|L"HwWatchdog"|gRK3576DxeFormSetGuid|0x0|gRK3576TokenSpaceGuid.PcdHwWatchdogDefault
   gRK3576TokenSpaceGuid.PcdAcpiPwrKey|L"AcpiPwrKey"|gRK3576DxeFormSetGuid|0x0|gRK3576TokenSpaceGuid.PcdAcpiPwrKeyDefault
   gRK3576TokenSpaceGuid.PcdAcpiLeds|L"AcpiLeds"|gRK3576DxeFormSetGuid|0x0|gRK3576TokenSpaceGuid.PcdAcpiLedsDefault
+  gRK3576TokenSpaceGuid.PcdChargeScreen|L"ChargeScreen"|gRK3576DxeFormSetGuid|0x0|gRK3576TokenSpaceGuid.PcdChargeScreenDefault
+  gRK3576TokenSpaceGuid.PcdSdUhs|L"SdUhs"|gRK3576DxeFormSetGuid|0x0|gRK3576TokenSpaceGuid.PcdSdUhsDefault
   gRK3576TokenSpaceGuid.PcdAcpiSaradc|L"AcpiSaradc"|gRK3576DxeFormSetGuid|0x0|gRK3576TokenSpaceGuid.PcdAcpiSaradcDefault
   gRK3576TokenSpaceGuid.PcdFdtCompatMode|L"FdtCompatMode"|gRK3576DxeFormSetGuid|0x0|gRK3576TokenSpaceGuid.PcdFdtCompatModeDefault
   gRK3576TokenSpaceGuid.PcdFdtForceGop|L"FdtForceGop"|gRK3576DxeFormSetGuid|0x0|gRK3576TokenSpaceGuid.PcdFdtForceGopDefault
@@ -691,6 +725,7 @@
   gRK3588TokenSpaceGuid.PcdDisplayForceOutput|L"DisplayForceOutput"|gRK3576DxeFormSetGuid|0x0|TRUE
   gRK3588TokenSpaceGuid.PcdDisplayDuplicateOutput|L"DisplayDuplicateOutput"|gRK3576DxeFormSetGuid|0x0|FALSE
   gRK3588TokenSpaceGuid.PcdDisplayRotation|L"DisplayRotation"|gRK3576DxeFormSetGuid|0x0|0
+  gRK3588TokenSpaceGuid.PcdDisplayScale|L"DisplayScale"|gRK3576DxeFormSetGuid|0x0|gRK3588TokenSpaceGuid.PcdDisplayScaleDefault
   gRK3588TokenSpaceGuid.PcdHdmiSignalingMode|L"HdmiSignalingMode"|gRK3576DxeFormSetGuid|0x0|0
   gRK3576TokenSpaceGuid.PcdDisplayBrightness|L"DisplayBrightness"|gRK3576DxeFormSetGuid|0x0|gRK3576TokenSpaceGuid.PcdDisplayBrightnessDefault
   gRK3588TokenSpaceGuid.PcdScreenshotTarget|L"ScreenshotTarget"|gRK3576DxeFormSetGuid|0x0|gRK3588TokenSpaceGuid.PcdScreenshotTargetDefault

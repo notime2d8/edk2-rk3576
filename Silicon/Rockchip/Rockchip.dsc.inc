@@ -354,7 +354,7 @@
   # asks whether it is defined), and the images are built RELEASE.  So every
   # runtime driver fell through to BaseDebugLibSerialPort from
   # [LibraryClasses.common].  Upstream gets away with that because its
-  # RELEASE PcdDebugPropertyMask is 0; RK3576Base.dsc.inc sets 0x2F so the
+  # RELEASE PcdDebugPropertyMask is 0; RK3576Base.dsc.inc sets 0x0F so the
   # RELEASE images still log, and then any DEBUG() reached after
   # ExitBootServices writes the UART at 0x2AD40000.  That page is not in the
   # runtime memory map, so the OS takes the fault.  The first one an OS hits
@@ -380,10 +380,15 @@ FspiLib|Silicon/Rockchip/Library/FspiLib/FspiLib.inf
 ###################################################################################################
 
 [BuildOptions]
-  GCC:*_*_AARCH64_CC_FLAGS  = -Wno-error=unused-function
+  # The map: file names in messages without the build folder.
+  GCC:*_*_AARCH64_CC_FLAGS  = -Wno-error=unused-function -ffile-prefix-map=$(SOURCE_ROOT)/=
 
   # Compile with symbols to support overlays.
   *_*_*_DTC_FLAGS = -@
+
+  # A release image names no file of the PC it was built on: without this
+  # every module keeps the full path of its debug file.
+  GCC:RELEASE_*_*_GENFW_FLAGS = --zero
 
 [BuildOptions.common.EDKII.DXE_RUNTIME_DRIVER]
   GCC:*_*_ARM_DLINK_FLAGS = -z common-page-size=0x1000
@@ -649,8 +654,10 @@ FspiLib|Silicon/Rockchip/Library/FspiLib/FspiLib.inf
   #
   # I2C Bus & Devices
   #
+!if $(RK_I2C_ENABLE) != FALSE
   MdeModulePkg/Bus/I2c/I2cDxe/I2cDxe.inf
   Silicon/Rockchip/Drivers/I2c/I2cDxe/I2cDxe.inf
+!endif
 !if $(RK_860X_REGULATOR_ENABLE) == TRUE
   Silicon/Rockchip/Drivers/I2c/Rk860xRegulatorDxe/Rk860xRegulatorDxe.inf
 !endif
@@ -688,6 +695,7 @@ FspiLib|Silicon/Rockchip/Library/FspiLib/FspiLib.inf
   #
   # USB Support
   #
+!if $(RK_USB_ENABLE) != FALSE
   MdeModulePkg/Bus/Pci/EhciDxe/EhciDxe.inf
   MdeModulePkg/Bus/Pci/XhciDxe/XhciDxe.inf {
     <LibraryClasses>
@@ -719,6 +727,7 @@ FspiLib|Silicon/Rockchip/Library/FspiLib/FspiLib.inf
   MdeModulePkg/Bus/Usb/UsbKbDxe/UsbKbDxe.inf
   MdeModulePkg/Bus/Usb/UsbMouseDxe/UsbMouseDxe.inf
   MdeModulePkg/Bus/Usb/UsbMouseAbsolutePointerDxe/UsbMouseAbsolutePointerDxe.inf
+!endif
 
   #
   # PCI Support
