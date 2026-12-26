@@ -30,6 +30,7 @@
 #include <Library/RK806.h>
 #include <Library/PcdLib.h>
 #include <Library/Rk3576PwmLib.h>
+#include <Library/Rk3576Sai1Lib.h>
 #include <Library/TimerLib.h>
 #include <Soc.h>
 #include <VarStoreData.h>
@@ -1005,11 +1006,6 @@ PlatformSetStatusLed (
  *   vcc_3v3_wifi enable-gpios  = GPIO2 PC7 (active-high)
  */
 VOID
-Rock4dAnalogAudioInit (
-  VOID
-  );
-
-VOID
 EFIAPI
 PlatformEarlyInit (
   VOID
@@ -1025,10 +1021,10 @@ PlatformEarlyInit (
 
   /*
    * The ES8388 headphone codec's SAI1, for an OS without clock, power-domain
-   * or pin drivers (Rock4dAudio.c).
+   * or pin drivers (Rk3576Sai1Lib).
    */
   if (FixedPcdGetBool (PcdAnalogAudioPreset)) {
-    Rock4dAnalogAudioInit ();
+    Rk3576Sai1Init ();
   }
 
   /*

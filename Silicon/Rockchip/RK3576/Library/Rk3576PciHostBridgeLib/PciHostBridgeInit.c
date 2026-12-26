@@ -15,12 +15,14 @@
 
 #include <PiDxe.h>
 #include <Library/BaseLib.h>
+#include <Library/BaseMemoryLib.h>
 #include <Library/PrintLib.h>
 #include <Library/DebugLib.h>
 #include <Library/IoLib.h>
 #include <Library/Rk3576Pcie.h>
 #include <Library/RockchipPlatformLib.h>
 #include <Library/UefiBootServicesTableLib.h>
+#include <Library/UefiRuntimeServicesTableLib.h>
 #include <IndustryStandard/Pci.h>
 #include <VarStoreData.h>
 
@@ -622,11 +624,68 @@ PciSetupResets (
   DEBUG ((DEBUG_WARN, "PCIe%u: DBI VID:DID = 0x%08X\n", (UINT32)Segment, DbiId));
 }
 
+//
+// What link training did on this boot, for the OS to read: the volatile
+// variable RkPcieLink<segment> (BS|RT), so a missing endpoint in Windows can
+// be told apart from a link that never came up.
+//
+#define PCIE_LINK_POWER_CYCLES  1
+
+STATIC CONST EFI_GUID  mRkPcieLinkGuid = {
+  0x5b0f6e2a, 0x2c1d, 0x4a8e, { 0x9b, 0x31, 0x6d, 0x4e, 0x82, 0x17, 0xa0, 0x5c }
+};
+
+#pragma pack (1)
+typedef struct {
+  UINT32    Version;          // 1
+  UINT32    LinkUp;
+  UINT32    Attempts;         // PERST# cycles, over all power cycles
+  UINT32    PowerCycles;      // full endpoint power cycles after a failed round
+  UINT32    Ltssm;            // LTSSM_STATUS when training ended
+  UINT32    LinkSpeed;
+  UINT32    LinkWidth;
+  UINT32    VendorDevice;     // endpoint CFG0 dword 0, 0xFFFFFFFF if no answer
+} RK_PCIE_LINK_RECORD;
+#pragma pack ()
+
+STATIC
+VOID
+PciRecordLink (
+  IN UINT32               Segment,
+  IN RK_PCIE_LINK_RECORD  *Record
+  )
+{
+  CHAR16      Name[] = L"RkPcieLink0";
+  EFI_STATUS  Status;
+
+  Name[10] = (CHAR16)(L'0' + Segment);
+  Status   = gRT->SetVariable (
+                    Name,
+                    (EFI_GUID *)&mRkPcieLinkGuid,
+                    EFI_VARIABLE_BOOTSERVICE_ACCESS | EFI_VARIABLE_RUNTIME_ACCESS,
+                    sizeof (*Record),
+                    Record
+                    );
+  DEBUG ((
+    EFI_ERROR (Status) ? DEBUG_ERROR : DEBUG_INFO,
+    "PCIe%u: link record (up %u, attempts %u, power cycles %u, LTSSM 0x%08X, ID 0x%08X): %r\n",
+    Segment,
+    Record->LinkUp,
+    Record->Attempts,
+    Record->PowerCycles,
+    Record->Ltssm,
+    Record->VendorDevice,
+    Status
+    ));
+}
+
 EFI_STATUS
 InitializePciHost (
   UINT32  Segment
   )
 {
+  RK_PCIE_LINK_RECORD   Record;
+  UINTN                 Cycle;
   EFI_PHYSICAL_ADDRESS  ApbBase;
   EFI_PHYSICAL_ADDRESS  DbiBase;
   EFI_PHYSICAL_ADDRESS  CfgBase;
@@ -794,36 +853,62 @@ InitializePciHost (
    * undetected until the next cold boot.  Each attempt re-cycles PERST# so the
    * endpoint restarts Detect cleanly.
    */
+  ZeroMem (&Record, sizeof (Record));
+  Record.Version      = 1;
+  Record.VendorDevice = MAX_UINT32;
+
   LinkUp = FALSE;
-  for (Attempt = 0; (Attempt < PCIE_LINK_TRAIN_RETRIES) && !LinkUp; Attempt++) {
-    DEBUG ((DEBUG_WARN,
-            "PCIe%u: train attempt %u/%u: assert PERST#, settle 200ms, release...\n",
-            Segment, (UINT32)(Attempt + 1), (UINT32)PCIE_LINK_TRAIN_RETRIES));
-    PciePeReset (Segment, TRUE);    /* hold the endpoint in reset */
+  for (Cycle = 0; (Cycle <= PCIE_LINK_POWER_CYCLES) && !LinkUp; Cycle++) {
+    if (Cycle != 0) {
+      //
+      // A whole round failed: the endpoint may be wedged in a state PERST#
+      // alone doesn't clear. Power it off and on (PcieIoInit holds it off
+      // long enough to discharge) and train again.
+      //
+      DEBUG ((DEBUG_WARN, "PCIe%u: no link after %u attempts, power-cycling the endpoint\n",
+              Segment, (UINT32)PCIE_LINK_TRAIN_RETRIES));
+      PciEnableLtssm (ApbBase, FALSE);
+      PciePowerEn (Segment, FALSE);
+      PcieIoInit (Segment);
+      PciePowerEn (Segment, TRUE);
+      Record.PowerCycles++;
+    }
 
-    DEBUG ((DEBUG_WARN, "PCIe%u: Enable LTSSM (PERST# still asserted)...\n", Segment));
-    PciEnableLtssm (ApbBase, FALSE);
-    PciEnableLtssm (ApbBase, TRUE);
+    for (Attempt = 0; (Attempt < PCIE_LINK_TRAIN_RETRIES) && !LinkUp; Attempt++) {
+      Record.Attempts++;
+      DEBUG ((DEBUG_WARN,
+              "PCIe%u: train attempt %u/%u: assert PERST#, settle 200ms, release...\n",
+              Segment, (UINT32)(Attempt + 1), (UINT32)PCIE_LINK_TRAIN_RETRIES));
+      PciePeReset (Segment, TRUE);    /* hold the endpoint in reset */
 
-    /*
-     * T_PVPERL: >= 100 ms of stable reference clock before PERST# is released.
-     * The clock only becomes stable once the LTSSM is enabled, above.
-     */
-    gBS->Stall (100000);
-    PciePeReset (Segment, FALSE);   /* release the endpoint LAST */
+      DEBUG ((DEBUG_WARN, "PCIe%u: Enable LTSSM (PERST# still asserted)...\n", Segment));
+      PciEnableLtssm (ApbBase, FALSE);
+      PciEnableLtssm (ApbBase, TRUE);
 
-    DEBUG ((DEBUG_WARN, "PCIe%u: Waiting for link up (up to 500ms)...\n", Segment));
-    for (Retry = 50; Retry != 0; Retry--) {
-      if (PciIsLinkUp (ApbBase)) {
-        LinkUp = TRUE;
-        break;
+      /*
+       * T_PVPERL: >= 100 ms of stable reference clock before PERST# is released.
+       * The clock only becomes stable once the LTSSM is enabled, above.
+       */
+      gBS->Stall (100000);
+      PciePeReset (Segment, FALSE);   /* release the endpoint LAST */
+
+      DEBUG ((DEBUG_WARN, "PCIe%u: Waiting for link up (up to 500ms)...\n", Segment));
+      for (Retry = 50; Retry != 0; Retry--) {
+        if (PciIsLinkUp (ApbBase)) {
+          LinkUp = TRUE;
+          break;
+        }
+
+        gBS->Stall (10000);
       }
-
-      gBS->Stall (10000);
     }
   }
 
+  Record.LinkUp = LinkUp ? 1 : 0;
+  Record.Ltssm  = MmioRead32 (ApbBase + PCIE_CLIENT_LTSSM_STATUS);
+
   if (!LinkUp) {
+    PciRecordLink (Segment, &Record);
     DEBUG ((DEBUG_WARN, "PCIe%u: link up timeout, asserting DWC reset (SOFTRST_CON%u)\n",
             (UINT32)Segment, (Segment == PCIE_SEGMENT_PCIE0) ? 34U : 36U));
     /*
@@ -863,6 +948,11 @@ InitializePciHost (
   PciPrintLinkSpeedWidth (LinkSpeed, LinkWidth);
 
   PciValidateCfg0 (Segment, CfgBase + SIZE_1MB);
+
+  Record.LinkSpeed    = LinkSpeed;
+  Record.LinkWidth    = LinkWidth;
+  Record.VendorDevice = MmioRead32 (CfgBase + SIZE_1MB);
+  PciRecordLink (Segment, &Record);
 
   return EFI_SUCCESS;
 }

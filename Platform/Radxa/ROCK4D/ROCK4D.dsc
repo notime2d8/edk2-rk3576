@@ -38,7 +38,7 @@
   # broke boot (no serial). Need to bisect: SD lib init or RkSdmmcDxe binding
   # likely hangs on RK3576 GPIO/CRU mismatch. Re-enable after debug.
   # ROCK4D / RK3576: SD + eMMC re-enabled now that DEBUG_INFO output is
-  # visible (PcdDebugPropertyMask=0x2F). Drivers route through:
+  # visible (PcdDebugPropertyMask=0x0F). Drivers route through:
   #   SD   : RkSdmmcDxe + DwMmcHcDxe → RkSdmmcPlatformLib (RK3576)
   #   eMMC : DwcSdhciDxe + SdMmcPciHcDxe → DwcSdhciPlatformLib (RK3576)
   # PHY/IO mux retained from SPL; UEFI only ungates clocks + reads CD GPIO.
