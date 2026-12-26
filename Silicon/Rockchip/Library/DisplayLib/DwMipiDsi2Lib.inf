@@ -27,6 +27,7 @@
   UefiDriverEntryPoint
   UefiLib
   UefiBootServicesTableLib
+  UefiRuntimeServicesTableLib
   TimerLib
   DebugLib
   IoLib
@@ -44,6 +45,7 @@
   gRK3588TokenSpaceGuid.PcdDisplayConnectorsMask
 
 [Protocols]
+  gEfiVariableWriteArchProtocolGuid     ## SOMETIMES_CONSUMES
   gRockchipConnectorProtocolGuid        ## PRODUCES
   gRockchipDsiPanelProtocolGuid         ## CONSUMES
 

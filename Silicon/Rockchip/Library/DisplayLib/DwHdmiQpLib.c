@@ -14,6 +14,7 @@
 #include <Library/TimerLib.h>
 #include <Library/BaseLib.h>
 #include <Library/MemoryAllocationLib.h>
+#include <Library/PcdLib.h>
 #include <Library/PrintLib.h>
 #include <Library/UefiLib.h>
 #include <Library/UefiRuntimeServicesTableLib.h>
@@ -597,6 +598,10 @@ DwHdmiReadHpd (
   // return TRUE anyway so display init continues for no-HPD sinks.
   //
   Val = MmioRead32 (RK3588_SYS_GRF_BASE + RK3576_IOC_HDMI_HPD_STATUS);
+  if (FixedPcdGetBool (PcdHdmiRequireLiveHpd)) {
+    return (Val & RK3576_HDMI_HPD_PORT_LEVEL) != 0;
+  }
+
   {
     UINT32  Gpio4Ext   = MmioRead32 (0x2AE40070U);
     UINT32  MiscCon1   = MmioRead32 (RK3588_SYS_GRF_BASE + 0xA404U);
@@ -639,6 +644,13 @@ DwHdmiReadHpd (
   }
 }
 
+//
+// Tries per DDC byte.  When HPD stayed low for the whole wait, there is most
+// likely nothing on the cable: a sink that does have DDC then answers within
+// the first tries, and fifty of them only cost half a second (11 ms each).
+//
+#define DDC_RETRIES(Hdmi)  ((Hdmi)->HpdTimeoutFlag ? 5 : 50)
+
 STATIC
 EFI_STATUS
 DwHdmiI2cRead (
@@ -667,7 +679,7 @@ DwHdmiI2cRead (
   while (Length--) {
     DwHdmiQpRegMod (Hdmi, I2c->SlaveReg << 12, I2CM_ADDR, I2CM_INTERFACE_CONTROL0);
 
-    for (Retry = 50; Retry > 0;) {
+    for (Retry = DDC_RETRIES (Hdmi); Retry > 0;) {
       if (!DwHdmiReadHpd (Hdmi)) {
         DEBUG ((DEBUG_ERROR, "%a: Disconnected! Abort.\n", __func__));
         return EFI_DEVICE_ERROR;
@@ -777,7 +789,7 @@ DwHdmiI2cWrite (
   }
 
   while (Length--) {
-    for (Retry = 50; Retry > 0;) {
+    for (Retry = DDC_RETRIES (Hdmi); Retry > 0;) {
       if (!DwHdmiReadHpd (Hdmi)) {
         DEBUG ((DEBUG_ERROR, "%a: Disconnected! Abort.\n", __func__));
         return EFI_DEVICE_ERROR;
@@ -1148,6 +1160,30 @@ DwHdmiQpConnectorPreInit (
 
   HDMI_TRACE ("ConnectorPreInit: -> DwHdmiQpSetIomux\n");
   DwHdmiQpSetIomux (Hdmi);
+
+  if (FixedPcdGetBool (PcdHdmiRequireLiveHpd)) {
+    BOOLEAN  PreviousHpd;
+    BOOLEAN  Hpd;
+    UINTN    ElapsedMs;
+
+    // Require two successive samples of the live pin. Leave enough time
+    // for a connected monitor to assert HPD without the five-second bypass.
+    PreviousHpd = DwHdmiReadHpd (Hdmi);
+    for (ElapsedMs = 10; ElapsedMs <= 500; ElapsedMs += 10) {
+      MicroSecondDelay (10000);
+      Hpd = DwHdmiReadHpd (Hdmi);
+      if (Hpd && PreviousHpd) {
+        DwHdmiI2cInit (Hdmi);
+        HDMI_TRACE ("Live HPD detected on HDMI%u after %u ms\n", Hdmi->Id, ElapsedMs);
+        return EFI_SUCCESS;
+      }
+
+      PreviousHpd = Hpd;
+    }
+
+    HDMI_TRACE ("No stable live HPD on HDMI%u; leaving it out of GOP selection\n", Hdmi->Id);
+    return EFI_NOT_FOUND;
+  }
 
   //
   // HPD wait: Poll IOC_HDMI_HPD_STATUS (BIT3 = LEVEL_INT) for up to
