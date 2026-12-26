@@ -205,26 +205,106 @@ LcdGraphicsBlt (
 }
 
 /**
-  Address in the framebuffer of the pixel that is (X, Y) on the rotated
-  screen.  The framebuffer is the panel's native scan, NativeWidth wide; the
-  mode the GOP reports has the two dimensions swapped.
+  The framebuffer is the panel's native scan, NativeWidth wide; the mode the
+  GOP reports has the two dimensions swapped, and divided by the scale.
 
   90:  the rotated picture's top edge is the panel's right edge.
   270: the rotated picture's top edge is the panel's left edge.
 
-  The geometry is read once per Blt call into LCD_ROTATION, not per pixel.
+  So one GOP column is Scale native lines, and a GOP pixel is a
+  Scale x Scale block.  The framebuffer is write-combined: it is written in
+  runs along native lines, and read in whole runs too, never per pixel.
 **/
 typedef struct {
   UINT32     *FrameBuffer;
   UINTN      NativeWidth;
   UINTN      NativeHeight;
+  UINTN      Scale;
   BOOLEAN    Is270;
 } LCD_ROTATION;
 
-#define LcdRotatedPixel(This, X, Y)                                              \
-  (Rot.Is270 ?                                                                   \
-   Rot.FrameBuffer + (Y) + (Rot.NativeHeight - 1 - (X)) * Rot.NativeWidth :      \
-   Rot.FrameBuffer + (Rot.NativeWidth - 1 - (Y)) + (X) * Rot.NativeWidth)
+//
+// Native pixels of one line that are put together on the stack before they
+// are written.  Larger areas are drawn in strips of GOP rows this deep, which
+// also keeps the part of the caller's buffer in use within the cache.
+//
+#define LCD_LINE_PIXELS  256
+
+/**
+  First native pixel, in address order, of the block of native lines that
+  shows GOP column X from GOP row Y to GOP row Y + Rows - 1.
+**/
+STATIC
+UINT32 *
+LcdRotatedRun (
+  IN CONST LCD_ROTATION  *Rot,
+  IN UINTN               X,
+  IN UINTN               Y,
+  IN UINTN               Rows
+  )
+{
+  UINTN  Line;
+  UINTN  Column;
+
+  if (Rot->Is270) {
+    Line   = Rot->NativeHeight - (X + 1) * Rot->Scale;
+    Column = Y * Rot->Scale;
+  } else {
+    Line   = X * Rot->Scale;
+    Column = Rot->NativeWidth - (Y + Rows) * Rot->Scale;
+  }
+
+  return Rot->FrameBuffer + Line * Rot->NativeWidth + Column;
+}
+
+/**
+  Read GOP column X, rows Y to Y + Rows - 1, as it lies in the framebuffer:
+  Rows * Scale native pixels of the native line that holds the top-left
+  corner of each GOP pixel.
+**/
+STATIC
+VOID
+LcdRotatedReadRun (
+  IN  CONST LCD_ROTATION  *Rot,
+  IN  UINTN               X,
+  IN  UINTN               Y,
+  IN  UINTN               Rows,
+  OUT UINT32              *Line
+  )
+{
+  UINT32  *Run;
+
+  Run = LcdRotatedRun (Rot, X, Y, Rows);
+  if (Rot->Is270) {
+    Run += (Rot->Scale - 1) * Rot->NativeWidth;
+  }
+
+  CopyMem (Line, Run, Rows * Rot->Scale * RK_BYTES_PER_PIXEL);
+}
+
+/**
+  Draw GOP column X, rows Y to Y + Rows - 1, from a line put together in
+  framebuffer order.
+**/
+STATIC
+VOID
+LcdRotatedWriteRun (
+  IN CONST LCD_ROTATION  *Rot,
+  IN UINTN               X,
+  IN UINTN               Y,
+  IN UINTN               Rows,
+  IN CONST UINT32        *Line
+  )
+{
+  UINT32  *Run;
+  UINTN   Index;
+
+  Run = LcdRotatedRun (Rot, X, Y, Rows);
+  for (Index = 0; Index < Rot->Scale; Index++) {
+    CopyMem (Run, Line, Rows * Rot->Scale * RK_BYTES_PER_PIXEL);
+    Run += Rot->NativeWidth;
+  }
+}
 
 EFI_STATUS
 EFIAPI
@@ -241,19 +321,27 @@ LcdGraphicsBltRotated (
   IN UINTN                              Delta       OPTIONAL
   )
 {
-  EFI_STATUS  Status;
+  EFI_STATUS    Status;
   LCD_ROTATION  Rot;
-  UINTN       WidthInBytes;
-  UINT32      *SourceBuffer;
-  UINT32      *DestinationBuffer;
-  UINTN       Y;
-  UINTN       X;
+  UINT32        Line[LCD_LINE_PIXELS];
+  UINT32        *Run;
+  UINT32        Pixel;
+  UINTN         BufferPixel;
+  UINTN         BufferStep;
+  UINTN         Corner;
+  UINTN         StripRows;
+  UINTN         Rows;
+  UINTN         Done;
+  UINTN         Y;
+  UINTN         X;
+  UINTN         Column;
+  UINTN         Index;
+  UINTN         Copy;
 
-  WidthInBytes = Width * RK_BYTES_PER_PIXEL;
-
+  Rot.Scale        = LcdGraphicsEffectiveScale ();
   Rot.FrameBuffer  = (UINT32 *)This->Mode->FrameBufferBase;
-  Rot.NativeWidth  = This->Mode->Info->VerticalResolution;
-  Rot.NativeHeight = This->Mode->Info->HorizontalResolution;
+  Rot.NativeWidth  = This->Mode->Info->VerticalResolution * Rot.Scale;
+  Rot.NativeHeight = This->Mode->Info->HorizontalResolution * Rot.Scale;
   Rot.Is270        = (LcdGraphicsEffectiveRotation () == 270);
 
   Status = LcdGraphicsBltCheckParameters (
@@ -272,78 +360,112 @@ LcdGraphicsBltRotated (
     return Status;
   }
 
+  if (Delta == 0) {
+    Delta = Width * RK_BYTES_PER_PIXEL;
+  }
+
+  //
+  // Along a native line GOP rows go down the picture at 270 and up it at 90.
+  // Corner is where in its Scale native pixels a GOP pixel's top-left is.
+  //
+  BufferStep = Rot.Is270 ? Delta : (UINTN)0 - Delta;
+  Corner     = Rot.Is270 ? 0 : Rot.Scale - 1;
+  StripRows  = LCD_LINE_PIXELS / Rot.Scale;
+
   switch (BltOperation) {
     case EfiBltVideoFill:
-      SourceBuffer = (UINT32 *)BltBuffer;
+      Run = LcdRotatedRun (
+              &Rot,
+              Rot.Is270 ? DestinationX + Width - 1 : DestinationX,
+              DestinationY,
+              Height
+              );
+      Pixel = *(UINT32 *)BltBuffer;
 
-      for (Y = 0; Y < Height; Y++) {
-        for (X = 0; X < Width; X++) {
-          DestinationBuffer = LcdRotatedPixel (This, DestinationX + X, DestinationY + Y);
-
-          *DestinationBuffer = *SourceBuffer;
-        }
+      for (Index = 0; Index < Width * Rot.Scale; Index++) {
+        SetMem32 (Run, Height * Rot.Scale * RK_BYTES_PER_PIXEL, Pixel);
+        Run += Rot.NativeWidth;
       }
 
       break;
 
     case EfiBltVideoToBltBuffer:
-      if (Delta == 0) {
-        Delta = WidthInBytes;
-      }
+      for (Y = 0; Y < Height; Y += Rows) {
+        Rows = MIN (StripRows, Height - Y);
 
-      for (Y = 0; Y < Height; Y++) {
-        for (X = 0; X < Width; X++) {
-          SourceBuffer = LcdRotatedPixel (This, SourceX + X, SourceY + Y);
+        for (X = Width; X-- > 0;) {
+          LcdRotatedReadRun (&Rot, SourceX + X, SourceY + Y, Rows, Line);
 
-          DestinationBuffer = (UINT32 *)((UINTN)BltBuffer +
-                                         (DestinationY + Y) * Delta +
-                                         (DestinationX + X) * RK_BYTES_PER_PIXEL);
+          BufferPixel = (UINTN)BltBuffer +
+                        (DestinationY + Y) * Delta +
+                        (DestinationX + X) * RK_BYTES_PER_PIXEL;
+          if (!Rot.Is270) {
+            BufferPixel += (Rows - 1) * Delta;
+          }
 
-          *DestinationBuffer = *SourceBuffer;
+          for (Index = Corner; Index < Rows * Rot.Scale; Index += Rot.Scale) {
+            *(UINT32 *)BufferPixel = Line[Index];
+            BufferPixel           += BufferStep;
+          }
         }
       }
 
       break;
 
     case EfiBltBufferToVideo:
-      if (Delta == 0) {
-        Delta = WidthInBytes;
-      }
+      for (Y = 0; Y < Height; Y += Rows) {
+        Rows = MIN (StripRows, Height - Y);
 
-      for (Y = 0; Y < Height; Y++) {
-        for (X = 0; X < Width; X++) {
-          SourceBuffer = (UINT32 *)((UINTN)BltBuffer +
-                                    (SourceY + Y) * Delta +
-                                    (SourceX + X) * RK_BYTES_PER_PIXEL);
+        for (Column = 0; Column < Width; Column++) {
+          // Down the framebuffer.
+          X = Rot.Is270 ? Width - 1 - Column : Column;
 
-          DestinationBuffer = LcdRotatedPixel (This, DestinationX + X, DestinationY + Y);
+          BufferPixel = (UINTN)BltBuffer +
+                        (SourceY + Y) * Delta +
+                        (SourceX + X) * RK_BYTES_PER_PIXEL;
+          if (!Rot.Is270) {
+            BufferPixel += (Rows - 1) * Delta;
+          }
 
-          *DestinationBuffer = *SourceBuffer;
+          for (Index = 0; Index < Rows * Rot.Scale;) {
+            Pixel        = *(UINT32 *)BufferPixel;
+            BufferPixel += BufferStep;
+            for (Copy = 0; Copy < Rot.Scale; Copy++) {
+              Line[Index++] = Pixel;
+            }
+          }
+
+          LcdRotatedWriteRun (&Rot, DestinationX + X, DestinationY + Y, Rows, Line);
         }
       }
 
       break;
 
     case EfiBltVideoToVideo:
-      if (SourceY < DestinationY) {
-        for (Y = Height; Y-- > 0;) {
-          for (X = 0; X < Width; X++) {
-            SourceBuffer = LcdRotatedPixel (This, SourceX + X, SourceY + Y);
+      //
+      // The two areas may overlap: strips from the bottom when moving down,
+      // columns from the right when moving right, so that nothing is
+      // overwritten before it is read.
+      //
+      for (Done = 0; Done < Height; Done += Rows) {
+        Rows = MIN (StripRows, Height - Done);
+        Y    = (SourceY < DestinationY) ? Height - Done - Rows : Done;
 
-            DestinationBuffer = LcdRotatedPixel (This, DestinationX + X, DestinationY + Y);
+        for (Column = 0; Column < Width; Column++) {
+          X = (SourceX < DestinationX) ? Width - 1 - Column : Column;
 
-            *DestinationBuffer = *SourceBuffer;
+          LcdRotatedReadRun (&Rot, SourceX + X, SourceY + Y, Rows, Line);
+
+          if (Rot.Scale > 1) {
+            for (Index = 0; Index < Rows * Rot.Scale;) {
+              Pixel = Line[Index + Corner];
+              for (Copy = 0; Copy < Rot.Scale; Copy++) {
+                Line[Index++] = Pixel;
+              }
+            }
           }
-        }
-      } else {
-        for (Y = 0; Y < Height; Y++) {
-          for (X = 0; X < Width; X++) {
-            SourceBuffer = LcdRotatedPixel (This, SourceX + X, SourceY + Y);
 
-            DestinationBuffer = LcdRotatedPixel (This, DestinationX + X, DestinationY + Y);
-
-            *DestinationBuffer = *SourceBuffer;
-          }
+          LcdRotatedWriteRun (&Rot, DestinationX + X, DestinationY + Y, Rows, Line);
         }
       }
 

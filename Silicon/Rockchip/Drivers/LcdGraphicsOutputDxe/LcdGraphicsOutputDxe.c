@@ -25,6 +25,7 @@
 #include <Protocol/RockchipDsiPanel.h>
 
 #include "LcdGraphicsOutputDxe.h"
+#include "LcdBootLogo.h"
 
 STATIC EFI_CPU_ARCH_PROTOCOL  *mCpu;
 
@@ -47,6 +48,71 @@ STATIC EFI_CPU_ARCH_PROTOCOL  *mCpu;
 STATIC LCD_INSTANCE  *mLcdInstance;
 STATIC BOOLEAN       mPrimaryIsDsi;
 STATIC BOOLEAN       mRotationEnded;
+STATIC BOOLEAN       mRotationDropped;
+
+//
+// "Firmware Text Size" (PcdDisplayScale).  Large draws every GOP pixel as a
+// 2x2 block, so the menus, the Shell and the console get a GOP half the
+// size each way and their 8x19 font comes out twice as big.  Only on a
+// rotated DSI panel (a 1080x1920 handheld panel is 960x540 then) and only
+// while the rotation is on: it comes off with the rotation for an OS loader.
+// The console's text modes have to follow the smaller GOP, or setup's
+// 100x31 would not fit in 28 rows; the boot values come back with scale 1.
+//
+STATIC UINT8         mScale = 1;
+STATIC BOOLEAN       mConsoleSizeSaved;
+STATIC UINT32        mConOutColumn;
+STATIC UINT32        mConOutRow;
+STATIC UINT32        mSetupConOutColumn;
+STATIC UINT32        mSetupConOutRow;
+
+#define LCD_GLYPH_WIDTH   8   // EFI_GLYPH_WIDTH
+#define LCD_GLYPH_HEIGHT  19  // EFI_GLYPH_HEIGHT
+
+UINT8
+LcdGraphicsEffectiveScale (
+  VOID
+  )
+{
+  return mScale;
+}
+
+/**
+  Point the console's preferred text modes at the whole scaled screen, or
+  put back the build's values when the scale is 1.
+**/
+STATIC
+VOID
+LcdGraphicsSetConsoleSize (
+  IN UINT8   Scale,
+  IN UINT32  Width,
+  IN UINT32  Height
+  )
+{
+  if (!mConsoleSizeSaved) {
+    if (Scale == 1) {
+      return;
+    }
+
+    mConOutColumn      = PcdGet32 (PcdConOutColumn);
+    mConOutRow         = PcdGet32 (PcdConOutRow);
+    mSetupConOutColumn = PcdGet32 (PcdSetupConOutColumn);
+    mSetupConOutRow    = PcdGet32 (PcdSetupConOutRow);
+    mConsoleSizeSaved  = TRUE;
+  }
+
+  if (Scale > 1) {
+    PcdSet32S (PcdConOutColumn, Width / LCD_GLYPH_WIDTH);
+    PcdSet32S (PcdConOutRow, Height / LCD_GLYPH_HEIGHT);
+    PcdSet32S (PcdSetupConOutColumn, Width / LCD_GLYPH_WIDTH);
+    PcdSet32S (PcdSetupConOutRow, Height / LCD_GLYPH_HEIGHT);
+  } else {
+    PcdSet32S (PcdConOutColumn, mConOutColumn);
+    PcdSet32S (PcdConOutRow, mConOutRow);
+    PcdSet32S (PcdSetupConOutColumn, mSetupConOutColumn);
+    PcdSet32S (PcdSetupConOutRow, mSetupConOutRow);
+  }
+}
 STATIC EFI_IMAGE_START  mOriginalStartImage;
 
 STATIC
@@ -68,7 +134,7 @@ LcdGraphicsEffectiveRotation (
   UINT16                       Rotation;
   ROCKCHIP_DSI_PANEL_PROTOCOL  *Panel;
 
-  if (mRotationEnded) {
+  if (mRotationEnded || mRotationDropped) {
     return 0;
   }
 
@@ -235,6 +301,10 @@ PrepareDisplays (
 
     if (Connector->Preinit != NULL) {
       Status = Connector->Preinit (Connector, DisplayState);
+      if (Status == EFI_NOT_FOUND) {
+        goto DiscardState;
+      }
+
       if (EFI_ERROR (Status)) {
         ASSERT_EFI_ERROR (Status);
         goto DiscardState;
@@ -460,6 +530,18 @@ SetupDisplay (
   //
   CrtcState->CrtcID             = 0;
   DisplayState->VpsConfigModeID = 0;
+  //
+  // PcdVop2MipiPort 1: a MIPI DSI panel on VP1, as the vendor kernel drives
+  // the RG Vita Pro's.  No fixed plane configuration then: the VOP2 driver's
+  // plane policy gives each enabled port an Esmart window that can feed it
+  // (Esmart1 on VP1; Esmart0 cannot, see Vop2Dxe.c Rk3576LayerSelId).
+  //
+  if (((ConnectorState->OutputInterface & VOP_OUTPUT_IF_MIPI0) != 0) &&
+      (FixedPcdGet8 (PcdVop2MipiPort) == 1))
+  {
+    CrtcState->CrtcID             = 1;
+    DisplayState->VpsConfigModeID = -1;
+  }
 
   //
   // Use RGB888_1X24 by default as it's the most compatible.
@@ -533,6 +615,7 @@ GetSupportedDisplayModes (
   CONST DISPLAY_MODE                 *Mode;
   DISPLAY_MODE_PRESET_VARSTORE_DATA  *ModePreset;
   DISPLAY_SINK_INFO                  *SinkInfo;
+  UINT16                             Rotation;
 
   //
   // Only expose a single mode to GOP.
@@ -556,7 +639,10 @@ GetSupportedDisplayModes (
   ASSERT (ModePreset != NULL);
 
   if (ModePreset != NULL) {
-    if (ModePreset->Preset == DISPLAY_MODE_NATIVE) {
+    //
+    // A DSI panel only has its own timing; the saved mode is for monitors.
+    //
+    if (mPrimaryIsDsi || (ModePreset->Preset == DISPLAY_MODE_NATIVE)) {
       DEBUG ((DEBUG_INFO, "%a: Native\n", __func__));
       if (PrimaryDisplayState != NULL) {
         SinkInfo = &PrimaryDisplayState->ConnectorState.SinkInfo;
@@ -580,7 +666,6 @@ GetSupportedDisplayModes (
         {
           Mode = NULL;
           DEBUG ((DEBUG_ERROR, "%a: Custom mode unsupported!\n", __func__));
-          ASSERT (FALSE);
         }
       }
     } else if (ModePreset->Preset < GetPredefinedDisplayModesCount ()) {
@@ -593,17 +678,41 @@ GetSupportedDisplayModes (
         __func__,
         ModePreset->Preset
         ));
-      ASSERT (FALSE);
     }
   }
 
+  //
+  // Not the lowest mode, 640x480: turned by "Screen Rotation" it has fewer
+  // than 80 columns, and GraphicsConsoleDxe stops the boot on an assert.
+  //
   if (Mode == NULL) {
     DEBUG ((
       DEBUG_WARN,
-      "%a: No usable mode found! Falling back to lowest available.\n",
+      "%a: No usable mode found! Falling back to 1920x1080.\n",
       __func__
       ));
-    Mode = GetPredefinedDisplayMode (0);
+    Mode = GetPredefinedDisplayMode (DISPLAY_MODE_1920_1080_60);
+  }
+
+  //
+  // A valid mode can still be too small to be turned: 640x480 and 800x600
+  // on their side have 60 and 75 text columns, and GraphicsConsoleDxe stops
+  // the boot on an assert below 80x25.  Such a picture is shown as it is
+  // (upstream b41cc206d does the same in its DisplayPolicy.h).
+  //
+  Rotation = LcdGraphicsEffectiveRotation ();
+  if (((Rotation == 90) || (Rotation == 270)) &&
+      ((Mode->VActive / LCD_GLYPH_WIDTH < 80) || (Mode->HActive / LCD_GLYPH_HEIGHT < 25)))
+  {
+    DEBUG ((
+      DEBUG_WARN,
+      "%a: %ux%u is too small to be turned by %u, shown as it is\n",
+      __func__,
+      Mode->HActive,
+      Mode->VActive,
+      Rotation
+      ));
+    mRotationDropped = TRUE;
   }
 
   CopyMem (&Instance->DisplayModes[0], Mode, sizeof (*Mode));
@@ -927,8 +1036,11 @@ LcdGraphicsStartImage (
   OUT CHAR16      **ExitData  OPTIONAL
   )
 {
-  EFI_STATUS  Status;
-  BOOLEAN     Ended = FALSE;
+  EFI_STATUS     Status;
+  BOOLEAN        Ended = FALSE;
+  UINT16         Rotation;
+  UINT8          Scale;
+  LCD_BOOT_LOGO  Logo = { 0 };
 
   if ((mLcdInstance != NULL) && !mRotationEnded &&
       (mLcdInstance->Gop.Mode->Mode < mLcdInstance->Gop.Mode->MaxMode) &&
@@ -936,8 +1048,14 @@ LcdGraphicsStartImage (
       LcdGraphicsImageWantsNativeScan (ImageHandle))
   {
     DEBUG ((DEBUG_INFO, "%a: rotation off for the image being started\n", __func__));
+    Rotation = LcdGraphicsEffectiveRotation ();
+    Scale    = LcdGraphicsEffectiveScale ();
     mRotationEnded = TRUE;
     LcdGraphicsApplyRotation ();
+    if (FixedPcdGetBool (PcdRotateNativeBootLogo) && mPrimaryIsDsi) {
+      LcdDrawNativeBootLogo (&mLcdInstance->Gop, Rotation, Scale, &Logo);
+    }
+
     Ended = TRUE;
   }
 
@@ -945,6 +1063,10 @@ LcdGraphicsStartImage (
 
   if (Ended) {
     DEBUG ((DEBUG_INFO, "%a: image returned (%r), rotation back on\n", __func__, Status));
+    if (FixedPcdGetBool (PcdRotateNativeBootLogo)) {
+      LcdRestoreBootLogo (&Logo);
+    }
+
     mRotationEnded = FALSE;
     LcdGraphicsApplyRotation ();
   }
@@ -1023,25 +1145,37 @@ LcdGraphicsSetModeInfo (
   )
 {
   UINT16  Rotation = LcdGraphicsEffectiveRotation ();
+  BOOLEAN Rotated  = (Rotation == 90) || (Rotation == 270);
+  UINT32  Width    = Rotated ? DisplayMode->VActive : DisplayMode->HActive;
+  UINT32  Height   = Rotated ? DisplayMode->HActive : DisplayMode->VActive;
+  UINT8   Scale    = 1;
 
   This->Mode->Info->Version = 0;
 
-  if ((Rotation == 90) || (Rotation == 270)) {
-    //
-    // Swap the reported resolution and only allow Blt operations.
-    //
-    Info->HorizontalResolution = DisplayMode->VActive;
-    Info->VerticalResolution   = DisplayMode->HActive;
-    Info->PixelFormat          = PixelBltOnly;
-  } else {
-    Info->HorizontalResolution = DisplayMode->HActive;
-    Info->VerticalResolution   = DisplayMode->VActive;
-    Info->PixelFormat          = PixelBlueGreenRedReserved8BitPerColor;
+  //
+  // Large text only where the rotated Blt draws anyway, and only if the
+  // smaller screen still holds the 80x25 text mode UEFI requires.
+  //
+  if (Rotated && (PcdGet8 (PcdDisplayScale) == 2) &&
+      (Width % 2 == 0) && (Height % 2 == 0) &&
+      (Width / 2 / LCD_GLYPH_WIDTH >= 80) && (Height / 2 / LCD_GLYPH_HEIGHT >= 25))
+  {
+    Scale = 2;
   }
 
-  Info->PixelsPerScanLine = Info->HorizontalResolution;
+  //
+  // A rotated (and maybe scaled) GOP reports the picture's own size and
+  // only allows Blt operations.
+  //
+  Info->HorizontalResolution = Width / Scale;
+  Info->VerticalResolution   = Height / Scale;
+  Info->PixelFormat          = Rotated ? PixelBltOnly : PixelBlueGreenRedReserved8BitPerColor;
+  Info->PixelsPerScanLine    = Info->HorizontalResolution;
 
   if (Update) {
+    mScale = Scale;
+    LcdGraphicsSetConsoleSize (Scale, Info->HorizontalResolution, Info->VerticalResolution);
+
     switch (Rotation) {
       case 90:
       case 270:
@@ -1395,14 +1529,16 @@ LcdGraphicsSetMode (
   }
 
   // Update the UEFI mode information
-  This->Mode->Mode = ModeNumber;
-
   LcdGraphicsSetModeInfo (This, This->Mode->Info, Mode, TRUE);
 
   Instance->Mode.SizeOfInfo = sizeof (EFI_GRAPHICS_OUTPUT_MODE_INFORMATION);
 
   This->Mode->FrameBufferBase = VramBaseAddress;
   This->Mode->FrameBufferSize = VramSize;
+
+  // Last: a timer callback that looks at the mode must not see the new
+  // number without its frame buffer.
+  This->Mode->Mode = ModeNumber;
 
   DEBUG ((DEBUG_INFO,
     "[RK3576-GOP] FB installed: %ux%u PPSL=%u stride=%u bytes "
