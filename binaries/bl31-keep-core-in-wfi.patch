@@ -1,0 +1,58 @@
+From 609fbc4d6e7c8950da351e3c1e39ad29706cdc64 Mon Sep 17 00:00:00 2001
+From: gahingwoo <gahing@gahingwoo.com>
+Date: Thu, 24 Dec 2026 18:00:24 +1300
+Subject: [PATCH] fix(rockchip): keep a core in WFI until its power is cut
+
+A core that powers down for CPU_SUSPEND executes WFI and waits for the
+PMU to remove its power. An interrupt that arrives in that window can
+end the WFI while the core is still on.
+
+psci_power_down_wfi() used to loop on WFI for that case. It is gone:
+psci_pwrdown_cpu_end_wakeup() now takes a WFI that returns as an
+abandoned power down and calls the CPU driver to undo it. Cortex-A55 and
+Cortex-A76 have no such support and do not return PABANDON_ACK, so
+prepare_cpu_pwr_up() panics, and a panic on this platform is a system
+reset. Only an OS that uses CPU_SUSPEND to power down cores gets there:
+Linux with the device tree does, Windows with our ACPI tables does not.
+
+Loop on WFI in the platform hook, as before.
+
+Signed-off-by: gahingwoo <gahing@gahingwoo.com>
+---
+ plat/rockchip/common/plat_pm.c | 13 +++++++++++++
+ 1 file changed, 13 insertions(+)
+
+diff --git a/plat/rockchip/common/plat_pm.c b/plat/rockchip/common/plat_pm.c
+index 122bc8518..5232bd485 100644
+--- a/plat/rockchip/common/plat_pm.c
++++ b/plat/rockchip/common/plat_pm.c
+@@ -6,6 +6,7 @@
+ 
+ #include <assert.h>
+ #include <errno.h>
++#include <stdbool.h>
+ 
+ #include <platform_def.h>
+ 
+@@ -117,6 +118,18 @@ void __dead2 rockchip_soc_system_off(void)
+ void rockchip_soc_cores_pd_pwr_dn_wfi(
+ 				const psci_power_state_t *target_state)
+ {
++	/*
++	 * The PMU takes the core's power away once it is in WFI. An interrupt
++	 * that arrives first can end the WFI with the power still on. Wait
++	 * again: the PMU then powers the core down and wakes it through the
++	 * warm boot entry point. Returning is not an option, PSCI would call
++	 * the CPU driver to abandon the power down, which Cortex-A55 and
++	 * Cortex-A76 do not support, and panic, which resets the board.
++	 */
++	dsb();
++	while (true) {
++		wfi();
++	}
+ }
+ 
+ void rockchip_soc_sys_pd_pwr_dn_wfi(void)
+-- 
+2.43.0
+

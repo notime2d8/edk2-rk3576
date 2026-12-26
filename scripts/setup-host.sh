@@ -17,9 +17,11 @@ EDK2_COMMIT=b7a715f7c03c45c6b4575bf88596bfd79658b8ce   # edk2-stable202602
 
 step "1/5  Host packages"
 
+# The last line is for build-spl.sh and package.sh.
 PACKAGES=(build-essential uuid-dev nasm acpica-tools device-tree-compiler
           python3 python3-pyelftools python3-dev swig
-          libssl-dev libgnutls28-dev u-boot-tools)
+          libssl-dev libgnutls28-dev u-boot-tools
+          gdisk bison flex bc python3-setuptools)
 [ "$(uname -m)" = "x86_64" ] && PACKAGES+=(gcc-aarch64-linux-gnu g++-aarch64-linux-gnu)
 
 MISSING=()
@@ -40,14 +42,15 @@ ok "packages present"
 step "2/5  EDK2 checkout (pinned)"
 
 EDK2="$(edk2_dir)"
-if [ ! -d "$EDK2/.git" ] && [ ! -f "$EDK2/edksetup.sh" ]; then
+if [ ! -e "$EDK2/.git" ] && [ ! -f "$EDK2/edksetup.sh" ]; then
     info "cloning TianoCore edk2 into $EDK2"
     git -C "$ROOT" submodule update --init --depth=1 third_party/edk2 2>/dev/null \
         || git clone https://github.com/tianocore/edk2 "$EDK2"
 fi
 [ -f "$EDK2/edksetup.sh" ] || die "no EDK2 at $EDK2"
 
-if [ -d "$EDK2/.git" ]; then
+# -e: in a submodule .git is a file, not a directory.
+if [ -e "$EDK2/.git" ]; then
     HAVE="$(git -C "$EDK2" rev-parse HEAD)"
     if [ "$HAVE" != "$EDK2_COMMIT" ]; then
         warn "EDK2 is at $HAVE, pinning to $EDK2_COMMIT"
@@ -72,11 +75,14 @@ fi
 # hardware-tested image was actually built from.
 
 info "initialising the submodules EDK2 itself needs"
-for sub in MdeModulePkg/Library/BrotliCustomDecompressLib/brotli \
+for sub in BaseTools/Source/C/BrotliCompress/brotli \
+           MdeModulePkg/Library/BrotliCustomDecompressLib/brotli \
            MdePkg/Library/MipiSysTLib/mipisyst \
            MdePkg/Library/BaseFdtLib/libfdt \
            CryptoPkg/Library/OpensslLib/openssl \
-           CryptoPkg/Library/MbedTlsLib/mbedtls; do
+           CryptoPkg/Library/MbedTlsLib/mbedtls \
+           SecurityPkg/DeviceSecurity/SpdmLib/libspdm \
+           RedfishPkg/Library/JsonLib/jansson; do
     if [ -d "$EDK2/$sub" ] && [ -z "$(ls -A "$EDK2/$sub" 2>/dev/null)" ]; then
         git -C "$EDK2" submodule update --init --depth=1 "$sub" >/dev/null 2>&1 \
             || warn "could not init $sub"
@@ -167,6 +173,8 @@ if [ -f "$BT_GENSEC" ] && [ -f "$BT_LIBCOMMON" ]; then
     [ "$HAVE_ARCH" = "$WANT_ARCH" ] && NEED_BUILD=0
     [ "$NEED_BUILD" = 1 ] && warn "BaseTools is $HAVE_ARCH but the host is $WANT_ARCH; rebuilding"
 fi
+# A patch of ours changed them (0041).
+[ -z "$(find "$EDK2/BaseTools/Source/C" -name '*.c' -newer "$BT_GENSEC" -print -quit 2>/dev/null)" ] || NEED_BUILD=1
 if [ "$NEED_BUILD" = 1 ]; then
     make -C "$EDK2/BaseTools" CC=gcc CXX=g++ BUILD_CC=gcc BUILD_CXX=g++ -j"$(nproc)" >/dev/null
     [ -f "$BT_GENSEC" ] || die "BaseTools build produced no GenSec"

@@ -5,7 +5,7 @@ English | [简体中文](README.zh-CN.md)
 `third_party/edk2/` is the upstream [tianocore/edk2](https://github.com/tianocore/edk2)
 submodule, pinned by `scripts/setup-host.sh` to edk2-stable202602. Edits made
 inside it are lost when the checkout is reset, so every change to it is kept
-here as a patch file. There are 23: fixes without which the firmware still
+here as a patch file. There are 35: fixes without which the firmware still
 builds but misbehaves, the Simplified Chinese strings and the front-page,
 popup and mouse changes the menus rely on, and two UART tracing patches that
 are applied only on request.
@@ -299,6 +299,38 @@ the formsets of class `gEfiIfrBootMaintenanceGuid`; it now lists them first
 instead of after "Boot From File", so "Boot Settings" is its first item.
 "Boot Options" is renamed "Advanced Boot Options" (zh-Hans 高级启动选项);
 its pages are unchanged.
+
+### `0025-NonDiscoverablePciDeviceDxe-order-the-bounce-buffer-copies.patch`
+
+The USB and eMMC controllers get their DMA buffers from this driver. A buffer
+that is not aligned to a cache line, or out of the device's reach, goes
+through a bounce buffer in write-combining memory. AArch64 does not order
+those accesses against the ones that start the device or say it is done, and
+this driver's register accesses, unlike `MmioWrite32()`, have no barrier. The
+patch adds a `MemoryFence()` after the copy in and one before the copy out.
+Found by reading the code, not from a failure.
+
+### `0030` to `0040`: fixes from later TianoCore
+
+Backports; drop each one when the pinned EDK2 has its commit.
+
+| Patch | TianoCore commit | What it fixes |
+|---|---|---|
+| `0030` | `3cd49d9a5f` | `TestString()` looped for ever on a string with a wide or narrow marker |
+| `0031` | `23ebccb46c` | A USB device that fails to enumerate is reset and tried again, up to three times |
+| `0032` | `7c2ec06a93` | `UsbPortReset()` from a driver that is starting could recurse for ever |
+| `0033` | `2ba169b02f` | A device pulled out while its drivers were being connected cost many timeouts |
+| `0034` | `82138022d2` | A device that announces more interfaces than it describes crashed the driver (only this half of the commit: the other half can index before its array) |
+| `0035` | `fd16b146fc` | The read-only variables were locked before the language setup wrote them |
+| `0036` | `8bf75267f9` | A release build went on with freed memory after a failed start |
+| `0037` | `a9c9cfa079`, `0abce02980` | Dirty cache lines could be written over a buffer that had become non-cacheable |
+| `0038` | `2970e5699b` | Setting a Name that is 0 or 1 in the ASL to a larger value broke the table; it is an error now |
+| `0039` | `070c9026f7` | Partitions were read from a bad primary GPT when restoring it had failed |
+| `0040` | `12c5ded287` | A FAT file written but not flushed was lost when the OS started |
+
+### `0041-GenFw-no-build-path-in-ACPI-tables.patch`
+
+Our own. The ACPI tables in the firmware held the path of the build folder.
 
 ## Optional (`--with-debug`)
 

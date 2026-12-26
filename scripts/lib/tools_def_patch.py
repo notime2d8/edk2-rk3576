@@ -5,7 +5,7 @@ Patch a generated Conf/tools_def.txt so EDK2 builds with a modern GCC.
 This used to be a heredoc in the middle of the build script.  It is a
 separate file now so it can be read, diffed and tested on its own.
 
-Three fixes, all of them long-standing EDK2-vs-new-GCC problems:
+Build fixes, all of them long-standing EDK2-vs-new-GCC problems:
 
   1. GCC 10-13 turned a batch of warnings into errors.  The rockchip and
      TianoCore sources trip several of them; suppress those rather than
@@ -15,6 +15,9 @@ Three fixes, all of them long-standing EDK2-vs-new-GCC problems:
      LTO on, GCC emits implicit memcpy/memset calls, and EDK2 links no libc.
 
   3. -fstack-protector has to go: EDK2 links no libssp either.
+
+  4. Build the firmware in GNU C17 mode. GCC 15 defaults to C23, where
+     Rockchip's U-Boot compatibility header cannot typedef bool.
 
 Usage:  tools_def_patch.py <path-to-tools_def.txt> <gcc-major-version>
 """
@@ -43,6 +46,7 @@ LTO_CC_RE = re.compile(r'\s+-flto\b')
 STACK_PROTECTOR_RE = re.compile(r'-fstack-protector(?!-off|-ra)')
 STACK_GUARD_RE = re.compile(r'-mstack-protector-guard=\S+')
 
+GCC_CC_FLAGS_RE = re.compile(r'^(RELEASE|DEBUG)_GCC[0-9A-Z]*_AARCH64_CC_FLAGS\s*=')
 RELEASE_CC_FLAGS_RE = re.compile(r'^RELEASE_GCC[0-9A-Z]*_AARCH64_CC_FLAGS\s*=')
 DLINK_FLAGS_RE = re.compile(r'^(RELEASE|DEBUG)_GCC[0-9A-Z]*_AARCH64_DLINK_FLAGS\s*=')
 
@@ -62,6 +66,9 @@ def patch(lines):
             if GCC_WARNING_SUPPRESSIONS.split()[0] not in s:
                 s += GCC_WARNING_SUPPRESSIONS
                 warnings += 1
+
+        if GCC_CC_FLAGS_RE.match(s) and '-std=' not in s:
+            s += ' -std=gnu17'
 
         if is_aarch64_cc_flags(s) and LTO_CC_RE.search(s):
             s = LTO_CC_RE.sub('', s)
