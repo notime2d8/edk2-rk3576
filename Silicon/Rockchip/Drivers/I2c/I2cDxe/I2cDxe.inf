@@ -30,6 +30,7 @@
   IoLib
   PcdLib
   BaseLib
+  SynchronizationLib
   DebugLib
   DxeServicesTableLib
   UefiLib
@@ -52,6 +53,10 @@
   gRockchipTokenSpaceGuid.PcdI2cSlaveBusesRuntimeSupport
   gRockchipTokenSpaceGuid.PcdI2cClockFrequency
   gRockchipTokenSpaceGuid.PcdI2cBaudRate
+
+[FixedPcd]
+  gRockchipTokenSpaceGuid.PcdI2cRuntimeHwLockAddress
+  gRockchipTokenSpaceGuid.PcdI2cRuntimeHwLockBus
 
 [Guids]
   gEfiEndOfDxeEventGroupGuid
