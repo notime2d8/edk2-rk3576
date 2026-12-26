@@ -1,0 +1,53 @@
+# SPDX-License-Identifier: BSD-2-Clause-Patent
+#
+# Off-mode charge screen for the RG Vita Pro (see ChargeScreenDxe.c).
+
+[Defines]
+  INF_VERSION    = 0x0001001A
+  BASE_NAME      = VitaProChargeScreenDxe
+  FILE_GUID      = 5b0f3c8e-71a4-4d29-b6e3-0c9a4f27d815
+  MODULE_TYPE    = DXE_DRIVER
+  VERSION_STRING = 1.0
+  ENTRY_POINT    = ChargeScreenEntry
+
+[Sources]
+  ChargeScreenDxe.c
+
+[Packages]
+  MdePkg/MdePkg.dec
+  MdeModulePkg/MdeModulePkg.dec
+  Silicon/Rockchip/RockchipPkg.dec
+  Silicon/Rockchip/RK3576/RK3576.dec
+
+[LibraryClasses]
+  BaseLib
+  BaseMemoryLib
+  DebugLib
+  GpioLib
+  IoLib
+  MemoryAllocationLib
+  PcdLib
+  PrintLib
+  Rk3576PwmLib
+  TimerLib
+  UefiBootServicesTableLib
+  UefiDriverEntryPoint
+  UefiLib
+  UefiRuntimeServicesTableLib
+
+[Protocols]
+  gRockchipChargeScreenProtocolGuid   ## PRODUCES
+  gEfiGraphicsOutputProtocolGuid      ## CONSUMES
+  gEfiHiiFontProtocolGuid             ## SOMETIMES_CONSUMES
+  gEfiI2cMasterProtocolGuid           ## CONSUMES
+  gRockchipI2cMasterProtocolGuid      ## CONSUMES
+
+[FixedPcd]
+  gRK3576TokenSpaceGuid.PcdRk806I2cAddress
+
+[Pcd]
+  gRK3576TokenSpaceGuid.PcdChargeScreen
+  gRK3576TokenSpaceGuid.PcdDisplayBrightness
+
+[Depex]
+  TRUE
