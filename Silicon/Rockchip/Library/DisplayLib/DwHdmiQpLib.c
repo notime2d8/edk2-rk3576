@@ -14,6 +14,7 @@
 #include <Library/TimerLib.h>
 #include <Library/BaseLib.h>
 #include <Library/MemoryAllocationLib.h>
+#include <Library/PcdLib.h>
 #include <Library/PrintLib.h>
 #include <Library/UefiLib.h>
 #include <Library/UefiRuntimeServicesTableLib.h>
@@ -523,45 +524,6 @@ DwHdmiQpSetIomux (
   // bit[3:2]=PC1: 0=none, 1=pullup, 2=pulldown, 3=reserved.
   HDMI_DUMP_REG ("GPIO4_PC_P          ", 0x26040000UL + 0xA3B0UL);
   HDMI_TRACE ("SetIomux: EXIT\n");
-  return;
-
-  if (!Hdmi->Id) {
-    Val = HIWORD_UPDATE (RK3588_SCLIN_MASK, RK3588_SCLIN_MASK) |
-          HIWORD_UPDATE (RK3588_SDAIN_MASK, RK3588_SDAIN_MASK) |
-          HIWORD_UPDATE (RK3588_MODE_MASK, RK3588_MODE_MASK) |
-          HIWORD_UPDATE (RK3588_I2S_SEL_MASK, RK3588_I2S_SEL_MASK);
-    MmioWrite32 (RK3588_VO1_GRF_BASE + RK3588_GRF_VO1_CON3, Val);
-
-    Val = HIWORD_UPDATE (
-            RK3588_SET_HPD_PATH_MASK,
-            RK3588_SET_HPD_PATH_MASK
-            );
-    MmioWrite32 (RK3588_SYS_GRF_BASE + RK3588_GRF_SOC_CON7, Val);
-
-    Val = HIWORD_UPDATE (
-            RK3588_HDMI0_GRANT_SEL,
-            RK3588_HDMI0_GRANT_SEL
-            );
-    MmioWrite32 (RK3588_VO1_GRF_BASE + RK3588_GRF_VO1_CON9, Val);
-  } else {
-    Val = HIWORD_UPDATE (RK3588_SCLIN_MASK, RK3588_SCLIN_MASK) |
-          HIWORD_UPDATE (RK3588_SDAIN_MASK, RK3588_SDAIN_MASK) |
-          HIWORD_UPDATE (RK3588_MODE_MASK, RK3588_MODE_MASK) |
-          HIWORD_UPDATE (RK3588_I2S_SEL_MASK, RK3588_I2S_SEL_MASK);
-    MmioWrite32 (RK3588_VO1_GRF_BASE + RK3588_GRF_VO1_CON6, Val);
-
-    Val = HIWORD_UPDATE (
-            RK3588_SET_HPD_PATH_MASK,
-            RK3588_SET_HPD_PATH_MASK
-            );
-    MmioWrite32 (RK3588_SYS_GRF_BASE + RK3588_GRF_SOC_CON7, Val);
-
-    Val = HIWORD_UPDATE (
-            RK3588_HDMI1_GRANT_SEL,
-            RK3588_HDMI1_GRANT_SEL
-            );
-    MmioWrite32 (RK3588_VO1_GRF_BASE + RK3588_GRF_VO1_CON9, Val);
-  }
 }
 
 STATIC
@@ -599,6 +561,10 @@ DwHdmiReadHpd (
   // return TRUE anyway so display init continues for no-HPD sinks.
   //
   Val = MmioRead32 (RK3588_SYS_GRF_BASE + RK3576_IOC_HDMI_HPD_STATUS);
+  if (FixedPcdGetBool (PcdHdmiRequireLiveHpd)) {
+    return (Val & RK3576_HDMI_HPD_PORT_LEVEL) != 0;
+  }
+
   {
     UINT32  Gpio4Ext   = MmioRead32 (0x2AE40070U);
     UINT32  MiscCon1   = MmioRead32 (RK3588_SYS_GRF_BASE + 0xA404U);
@@ -648,6 +614,36 @@ DwHdmiReadHpd (
 //
 #define DDC_RETRIES(Hdmi)  ((Hdmi)->HpdTimeoutFlag ? 5 : 50)
 
+#define I2CM_IRQS  (I2CM_OP_DONE_IRQ | I2CM_READ_REQUEST_IRQ | I2CM_NACK_RCVD_IRQ)
+
+/**
+  Wait for the byte just started: under half a millisecond at 100 kHz, more
+  only if the sink holds the clock.
+
+  @return  I2CM_OP_DONE_IRQ and I2CM_NACK_RCVD_IRQ as they came, 0 after 20 ms
+           without either.
+**/
+STATIC
+UINT32
+DwHdmiI2cWait (
+  IN struct DwHdmiQpDevice  *Hdmi
+  )
+{
+  UINT32  Intr;
+  UINTN   Polls;
+
+  for (Polls = 0; Polls < 400; Polls++) {
+    MicroSecondDelay (50);
+    Intr = DwHdmiQpRegRead (Hdmi, MAINUNIT_1_INT_STATUS) & (I2CM_OP_DONE_IRQ | I2CM_NACK_RCVD_IRQ);
+    if (Intr != 0) {
+      DwHdmiQpRegWrite (Hdmi, Intr, MAINUNIT_1_INT_CLEAR);
+      return Intr;
+    }
+  }
+
+  return 0;
+}
+
 STATIC
 EFI_STATUS
 DwHdmiI2cRead (
@@ -658,7 +654,6 @@ DwHdmiI2cRead (
 {
   struct DwHdmiQpI2c  *I2c = &Hdmi->I2c;
   EFI_STATUS          Status;
-  UINT32              Timeout;
   INT32               Retry;
   UINT32              Intr;
 
@@ -682,25 +677,15 @@ DwHdmiI2cRead (
         return EFI_DEVICE_ERROR;
       }
 
+      DwHdmiQpRegWrite (Hdmi, I2CM_IRQS, MAINUNIT_1_INT_CLEAR);
       if (I2c->IsSegment) {
         DwHdmiQpRegMod (Hdmi, I2CM_EXT_READ, I2CM_WR_MASK, I2CM_INTERFACE_CONTROL0);
       } else {
         DwHdmiQpRegMod (Hdmi, I2CM_FM_READ, I2CM_WR_MASK, I2CM_INTERFACE_CONTROL0);
       }
 
-      for (Timeout = 20; Timeout > 0; Timeout--) {
-        MicroSecondDelay (1000);
-        Intr  = DwHdmiQpRegRead (Hdmi, MAINUNIT_1_INT_STATUS);
-        Intr &= (I2CM_OP_DONE_IRQ |
-                 I2CM_READ_REQUEST_IRQ |
-                 I2CM_NACK_RCVD_IRQ);
-        if (Intr) {
-          DwHdmiQpRegWrite (Hdmi, Intr, MAINUNIT_1_INT_CLEAR);
-          break;
-        }
-      }
-
-      if (Timeout == 0) {
+      Intr = DwHdmiI2cWait (Hdmi);
+      if (Intr == 0) {
         DEBUG ((
           DEBUG_ERROR,
           "%a: Timed out at offset 0x%x. Retry=%d\n",
@@ -773,8 +758,7 @@ DwHdmiI2cWrite (
   )
 {
   struct DwHdmiQpI2c  *I2c = &Hdmi->I2c;
-  EFI_STATUS          Status;
-  UINT32              Timeout;
+  EFI_STATUS          Status = EFI_SUCCESS;
   INT32               Retry;
   UINT32              Intr;
 
@@ -792,23 +776,13 @@ DwHdmiI2cWrite (
         return EFI_DEVICE_ERROR;
       }
 
+      DwHdmiQpRegWrite (Hdmi, I2CM_IRQS, MAINUNIT_1_INT_CLEAR);
       DwHdmiQpRegWrite (Hdmi, *Buf, I2CM_INTERFACE_WRDATA_0_3);
       DwHdmiQpRegMod (Hdmi, I2c->SlaveReg << 12, I2CM_ADDR, I2CM_INTERFACE_CONTROL0);
       DwHdmiQpRegMod (Hdmi, I2CM_FM_WRITE, I2CM_WR_MASK, I2CM_INTERFACE_CONTROL0);
 
-      for (Timeout = 20; Timeout > 0; Timeout--) {
-        MicroSecondDelay (1000);
-        Intr  = DwHdmiQpRegRead (Hdmi, MAINUNIT_1_INT_STATUS);
-        Intr &= (I2CM_OP_DONE_IRQ |
-                 I2CM_READ_REQUEST_IRQ |
-                 I2CM_NACK_RCVD_IRQ);
-        if (Intr) {
-          DwHdmiQpRegWrite (Hdmi, Intr, MAINUNIT_1_INT_CLEAR);
-          break;
-        }
-      }
-
-      if (Timeout == 0) {
+      Intr = DwHdmiI2cWait (Hdmi);
+      if (Intr == 0) {
         DEBUG ((
           DEBUG_ERROR,
           "%a: Timed out at offset 0x%x. Retry=%d\n",
@@ -1157,6 +1131,38 @@ DwHdmiQpConnectorPreInit (
 
   HDMI_TRACE ("ConnectorPreInit: -> DwHdmiQpSetIomux\n");
   DwHdmiQpSetIomux (Hdmi);
+
+  if (FixedPcdGetBool (PcdHdmiRequireLiveHpd)) {
+    BOOLEAN  PreviousHpd;
+    BOOLEAN  Hpd;
+    BOOLEAN  Seen;
+    UINTN    ElapsedMs;
+
+    // Require two successive samples of the live pin, without the
+    // five-second bypass. A monitor has had the 5 V since power-on, so a pin
+    // that stays low for 150 ms has none; one that moves gets 500 ms.
+    // DsiFound: Detect must not wait for a sink that has gone again, nor
+    // treat it as connected.
+    Hdmi->HpdTimeoutFlag = FALSE;
+    Hdmi->DsiFound       = TRUE;
+    PreviousHpd = DwHdmiReadHpd (Hdmi);
+    Seen        = PreviousHpd;
+    for (ElapsedMs = 10; ElapsedMs <= (Seen ? 500U : 150U); ElapsedMs += 10) {
+      MicroSecondDelay (10000);
+      Hpd = DwHdmiReadHpd (Hdmi);
+      if (Hpd && PreviousHpd) {
+        DwHdmiI2cInit (Hdmi);
+        HDMI_TRACE ("Live HPD detected on HDMI%u after %u ms\n", Hdmi->Id, ElapsedMs);
+        return EFI_SUCCESS;
+      }
+
+      PreviousHpd = Hpd;
+      Seen        = Seen || Hpd;
+    }
+
+    HDMI_TRACE ("No stable live HPD on HDMI%u; leaving it out of GOP selection\n", Hdmi->Id);
+    return EFI_NOT_FOUND;
+  }
 
   //
   // HPD wait: Poll IOC_HDMI_HPD_STATUS (BIT3 = LEVEL_INT) for up to

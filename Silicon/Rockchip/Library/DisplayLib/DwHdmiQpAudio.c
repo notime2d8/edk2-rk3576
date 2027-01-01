@@ -86,6 +86,30 @@
  *  with, and the writes happen at ExitBootServices, after the last mode the
  *  boot loader may have set.
  *
+ *  DisplayPort audio (PcdDpAudioPreset, RK3576).  The DisplayPort
+ *  controller takes its audio from the SoC's SPDIF transmitter spdif_tx3
+ *  (vendor rk3576.dtsi: spdif-tx@27ea0000, clocks MCLK_SPDIF_TX3 and
+ *  HCLK_SPDIF_TX3, PD_VO1).  Its mclk is 24.576 MHz, 512 fs at 48 kHz, as
+ *  the vendor boards' dp0_sound asks for (rockchip,mclk-fs = <512>): the
+ *  controller samples the SPDIF signal with this clock, and at 256 fs the
+ *  transmitter ran but the screen stayed silent.  clk_audio_frac_1 makes it
+ *  (clk_audio_frac_0 stays 12.288 MHz for HDMI), from mainline clk-rk3576.c:
+ *
+ *    0x033C CLKSEL_CON15   clk_audio_frac_1 source: 0 = GPLL, 1 = CPLL
+ *    0x0338 CLKSEL_CON14   clk_audio_frac_1 = (num << 16) | den, 24.576 MHz
+ *    0x0804 GATE_CON01     ungate clk_audio_frac_1 (bit 11)
+ *    0x0580 CLKSEL_CON160  mclk_spdif_tx3 = clk_audio_frac_1 / 1
+ *                          ([10:8] source 2, [7:0] divider 0)
+ *    0x090C GATE_CON67     ungate hclk_spdif_tx3, mclk_spdif_tx3
+ *                          (bits 11, 14)
+ *
+ *  The transmitter divides it by 4 for its 128 fs bit clock.  The block sits
+ *  in PD_VO1, which UsbHcd.c powers only
+ *  when it entered DisplayPort Alt Mode: the clock writes do not need the
+ *  domain, and the ACPI device checks the domain itself.  The controller's
+ *  own audio registers are the display driver's (it trains the link and
+ *  programs the stream; the firmware never drives DisplayPort).
+ *
  *  NOT RUN ON HARDWARE.  It compiles.
  *
  *  Copyright (c) 2026, Jiaxing Hu <gahing@gahingwoo.com>
@@ -129,6 +153,15 @@
 #define AUD_FRAC0_GATE           BIT10                     // GATE_CON01
 #define AUD_SAI6_SRC_SEL_FRAC0   1                         // CLKSEL_CON155[10:8]
 #define AUD_SAI6_GATES           (BIT7 | BIT8 | BIT9)      // GATE_CON65
+
+#define AUD_CRU_CLKSEL_CON160    (AUD_CRU_BASE + 0x0580)   // mclk_spdif_tx3
+#define AUD_CRU_GATE_CON67       (AUD_CRU_BASE + 0x090C)
+#define AUD_CRU_CLKSEL_CON14     (AUD_CRU_BASE + 0x0338)   // audio_frac_1 num/den
+#define AUD_CRU_CLKSEL_CON15     (AUD_CRU_BASE + 0x033C)   // audio_frac_1 source
+#define AUD_FRAC1_GATE           BIT11                     // GATE_CON01
+#define AUD_SPDIF3_SRC_SEL_FRAC1 2                         // CLKSEL_CON160[10:8]
+#define AUD_SPDIF3_MCLK_HZ       (512U * 48000U)           // 24.576 MHz
+#define AUD_SPDIF3_GATES         (BIT11 | BIT14)           // hclk_spdif_tx3, mclk_spdif_tx3
 
 #define AUD_HIWORD(Mask, Val)    (((UINT32)(Mask) << 16) | (UINT32)(Val))
 
@@ -453,6 +486,26 @@ DwHdmiQpAudioSetMclk (
 
   DEBUG ((DEBUG_INFO, "HdmiAudio: mclk_sai6 = %u Hz * %u / %u (%a)\n",
           Parent, Num, Den, (Sel == AUD_FRAC0_SEL_GPLL) ? "GPLL" : "CPLL"));
+
+  if (FixedPcdGetBool (PcdDpAudioPreset)) {
+    //
+    // DisplayPort audio: clk_audio_frac_1 = 24.576 MHz from the same PLL
+    // (twice the fraction above, so it is exact too), then [10:8]
+    // mclk_spdif_tx3 source = audio_frac_1, [7:0] divide by 1, and the
+    // transmitter's two gates.
+    //
+    if (DwHdmiQpAudioExactFraction (Parent, AUD_SPDIF3_MCLK_HZ, &Num, &Den)) {
+      MmioWrite32 (AUD_CRU_CLKSEL_CON15, AUD_HIWORD (0x3, Sel));
+      MmioWrite32 (AUD_CRU_CLKSEL_CON14, (Num << 16) | Den);
+      MmioWrite32 (AUD_CRU_GATE_CON01, AUD_HIWORD (AUD_FRAC1_GATE, 0));
+      MmioWrite32 (AUD_CRU_CLKSEL_CON160, AUD_HIWORD (0x7FF, AUD_SPDIF3_SRC_SEL_FRAC1 << 8));
+      MmioWrite32 (AUD_CRU_GATE_CON67, AUD_HIWORD (AUD_SPDIF3_GATES, 0));
+      DEBUG ((DEBUG_INFO, "DpAudio: mclk_spdif_tx3 = %u Hz * %u / %u\n", Parent, Num, Den));
+    } else {
+      DEBUG ((DEBUG_WARN, "DpAudio: no exact 24.576 MHz from %u Hz, no DisplayPort audio\n", Parent));
+    }
+  }
+
   return TRUE;
 }
 
