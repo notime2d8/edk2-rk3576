@@ -14,6 +14,7 @@
 #include <Protocol/I2c.h>
 #include <Protocol/RockchipI2cMasterProtocol.h>
 
+#include <Library/SynchronizationLib.h>
 #include <Library/TimerLib.h>
 #include <Library/BaseLib.h>
 #include <Library/IoLib.h>
@@ -31,6 +32,9 @@
 #include "I2cDxe.h"
 
 #define RK_I2C_DUMPREG  1
+
+// ACPI code holds the hardware lock for one transfer, about 1 ms.
+#define I2C_HWLOCK_WAIT_US  5000
 
 STATIC CONST I2C_SPEC_VALUES  StandardModeSpec = {
   .MinLowNs  = 4700,
@@ -167,9 +171,135 @@ I2cVirtualAddressChangeNotify (
   I2C_MASTER_CONTEXT  *I2cMasterContext = Context;
 
   EfiConvertPointer (0x0, (VOID **)&I2cMasterContext->BaseAddress);
+  EfiConvertPointer (EFI_OPTIONAL_PTR, (VOID **)&I2cMasterContext->HwLock);
   EfiConvertPointer (0x0, (VOID **)&I2cMasterContext->I2cMaster.SetBusFrequency);
   EfiConvertPointer (0x0, (VOID **)&I2cMasterContext->I2cMaster.Reset);
   EfiConvertPointer (0x0, (VOID **)&I2cMasterContext->I2cMaster.StartRequest);
+}
+
+STATIC
+UINT32
+I2cHwLockTry (
+  IN UINTN   HwLock,
+  IN UINT32  User
+  )
+{
+  MmioWrite32 (HwLock, User);
+  return MmioRead32 (HwLock) & ROCKCHIP_I2C_HWLOCK_MASK;
+}
+
+/*
+ * The hardware lock for the bus that ACPI code drives too. Tested before it
+ * is used: free, taken by one side, refused to the other, freed, and the same
+ * the other way round. 0 when anything is wrong; the bus then runs as it does
+ * without a lock, and RK3576AcpiPlatformDxe leaves the ACPI device hidden.
+ */
+STATIC
+UINTN
+I2cHwLockInit (
+  VOID
+  )
+{
+  STATIC CONST UINT8               Users[]    = { 0, 2, 1, 0, 1, 2, 0 };
+  STATIC CONST UINT8               Expected[] = { 0, 2, 2, 0, 1, 1, 0 };
+  EFI_STATUS                       Status;
+  EFI_GCD_MEMORY_SPACE_DESCRIPTOR  Descriptor;
+  EFI_PHYSICAL_ADDRESS             Page;
+  UINTN                            HwLock;
+  UINT32                           Seen;
+  UINTN                            Index;
+
+  HwLock = FixedPcdGet32 (PcdI2cRuntimeHwLockAddress);
+  Page   = HwLock & ~(UINTN)EFI_PAGE_MASK;
+
+  // On after a reset. An access without the clock could hang the bus.
+  if ((MmioRead32 (HWSPINLOCK_CLKGATE_CON) & HWSPINLOCK_CRU_BIT) != 0) {
+    MmioWrite32 (HWSPINLOCK_CLKGATE_CON, HWSPINLOCK_CRU_BIT << 16);
+  }
+
+  if ((MmioRead32 (HWSPINLOCK_SOFTRST_CON) & HWSPINLOCK_CRU_BIT) != 0) {
+    MmioWrite32 (HWSPINLOCK_SOFTRST_CON, HWSPINLOCK_CRU_BIT << 16);
+  }
+
+  if (((MmioRead32 (HWSPINLOCK_CLKGATE_CON) | MmioRead32 (HWSPINLOCK_SOFTRST_CON)) & HWSPINLOCK_CRU_BIT) != 0) {
+    DEBUG ((DEBUG_ERROR, "I2cDxe: hardware spinlocks not clocked\n"));
+    return 0;
+  }
+
+  for (Index = 0; Index < ARRAY_SIZE (Users); Index++) {
+    Seen = I2cHwLockTry (HwLock, Users[Index]);
+    if (Seen != Expected[Index]) {
+      DEBUG ((DEBUG_ERROR, "I2cDxe: hardware lock 0x%lx: step %u reads %u\n", HwLock, Index, Seen));
+      MmioWrite32 (HwLock, 0);
+      return 0;
+    }
+  }
+
+  Status = gDS->AddMemorySpace (
+                  EfiGcdMemoryTypeMemoryMappedIo,
+                  Page,
+                  EFI_PAGE_SIZE,
+                  EFI_MEMORY_UC | EFI_MEMORY_RUNTIME
+                  );
+  if (Status == EFI_ACCESS_DENIED) {
+    // Added already, maybe without the runtime capability.
+    Status = gDS->GetMemorySpaceDescriptor (Page, &Descriptor);
+    if (!EFI_ERROR (Status) && ((Descriptor.Capabilities & EFI_MEMORY_RUNTIME) == 0)) {
+      Status = gDS->SetMemorySpaceCapabilities (
+                      Page,
+                      EFI_PAGE_SIZE,
+                      Descriptor.Capabilities | EFI_MEMORY_UC | EFI_MEMORY_RUNTIME
+                      );
+    }
+  }
+
+  if (!EFI_ERROR (Status)) {
+    Status = gDS->SetMemorySpaceAttributes (Page, EFI_PAGE_SIZE, EFI_MEMORY_UC | EFI_MEMORY_RUNTIME);
+  }
+
+  if (EFI_ERROR (Status)) {
+    DEBUG ((DEBUG_ERROR, "I2cDxe: hardware lock 0x%lx not mapped for runtime: %r\n", HwLock, Status));
+    return 0;
+  }
+
+  return HwLock;
+}
+
+/*
+ * Take the hardware lock at runtime, after RuntimeBusy.
+ *
+ * EFI_SUCCESS:    held by the firmware, to be freed after the request.
+ * EFI_NOT_READY:  ACPI code kept it for the whole wait.
+ * EFI_NOT_FOUND:  neither taken nor held: the lock stopped working after
+ *                 boot. ACPI code cannot take it either and stays off the
+ *                 bus, so the request can go on without it.
+ */
+STATIC
+EFI_STATUS
+I2cHwLockTake (
+  IN UINTN  HwLock
+  )
+{
+  UINT32  Owner;
+  UINTN   Wait;
+  UINTN   Dead = 0;
+
+  for (Wait = 0; Wait < I2C_HWLOCK_WAIT_US; Wait++) {
+    Owner = I2cHwLockTry (HwLock, ROCKCHIP_I2C_HWLOCK_FIRMWARE);
+    if (Owner == ROCKCHIP_I2C_HWLOCK_FIRMWARE) {
+      return EFI_SUCCESS;
+    }
+
+    // One such read can be a lock freed between the write and the read.
+    Dead = (Owner == ROCKCHIP_I2C_HWLOCK_ACPI) ? 0 : Dead + 1;
+    if (Dead == 10) {
+      return EFI_NOT_FOUND;
+    }
+
+    MicroSecondDelay (1);
+  }
+
+  return EFI_NOT_READY;
 }
 
 EFI_STATUS
@@ -271,6 +401,13 @@ I2cInitialiseController (
         ));
       goto fail;
     }
+  }
+
+  if (RuntimeSupport && (FixedPcdGet32 (PcdI2cRuntimeHwLockAddress) != 0) &&
+      (BusId == FixedPcdGet8 (PcdI2cRuntimeHwLockBus)))
+  {
+    I2cMasterContext->HwLock                          = I2cHwLockInit ();
+    I2cMasterContext->RockchipI2cMaster.RuntimeHwLock = I2cMasterContext->HwLock;
   }
 
   if (I2cGetVersion (I2cMasterContext) >= RkI2cVersion1) {
@@ -586,7 +723,11 @@ I2cDisable (
 
   I2cWrite (I2cMasterContext, I2C_IEN, 0);
   I2cWrite (I2cMasterContext, I2C_IPD, I2C_IPD_ALL_CLEAN);
-  I2cWrite (I2cMasterContext, I2C_CON, 0);
+  //
+  // Off, with the bus timing left in: code that drives the bus by itself
+  // (Rk806I2cPowerOffDxe, the NPU rail) takes it from here.
+  //
+  I2cWrite (I2cMasterContext, I2C_CON, I2cMasterContext->Config);
 }
 
 /*
@@ -604,18 +745,28 @@ I2cStartEnable (
 
   I2cWrite (I2cMasterContext, I2C_IPD, I2C_IPD_ALL_CLEAN);
   I2cWrite (I2cMasterContext, I2C_IEN, I2C_STARTIEN);
-  I2cWrite (I2cMasterContext, I2C_CON, I2C_CON_EN | I2C_CON_START | Con |I2cMasterContext->Config);
+  //
+  // ACTACK: stop the transfer when the target NAKs, which is what raises
+  // NAKRCV; without it the transfer to an absent address never finished
+  // and timed out instead (Linux's i2c-rk3x.c rk3x_i2c_start() sets it).
+  //
+  I2cWrite (I2cMasterContext, I2C_CON, I2C_CON_EN | I2C_CON_START | I2C_CON_ACTACK | Con | I2cMasterContext->Config);
 
-  while (Timeout--) {
+  // Timeout is unsigned: count down to zero and stop there, so that zero
+  // means the START was never sent.
+  while (Timeout > 0) {
     if (I2cRead (I2cMasterContext, I2C_IPD) & I2C_STARTIPD) {
       I2cWrite (I2cMasterContext, I2C_IPD, I2C_STARTIPD);
+      // The START is out; take the bit back (rk3x_i2c_handle_start()).
+      I2cWrite (I2cMasterContext, I2C_CON, I2cRead (I2cMasterContext, I2C_CON) & ~I2C_CON_START);
       break;
     }
 
     MicroSecondDelay (1);
+    Timeout--;
   }
 
-  if (Timeout <= 0) {
+  if (Timeout == 0) {
     DEBUG ((DEBUG_ERROR, "I2C Send Start Bit Timeout\n"));
     I2cShowRegs (I2cMasterContext);
     return EFI_TIMEOUT;
@@ -636,7 +787,7 @@ I2cStop (
 
   I2cWrite (I2cMasterContext, I2C_IPD, I2C_IPD_ALL_CLEAN);
   I2cWrite (I2cMasterContext, I2C_CON, I2C_CON_EN | I2C_CON_STOP |I2cMasterContext->Config);
-  I2cWrite (I2cMasterContext, I2C_IEN, I2C_CON_STOP);
+  I2cWrite (I2cMasterContext, I2C_IEN, I2C_STOPIEN);
 
   while (TimeOut--) {
     if (I2cRead (I2cMasterContext, I2C_IPD) & I2C_STOPIPD) {
@@ -689,7 +840,7 @@ I2cReadOperation (
 
   /* If the second message for TRX read, resetting internal state. */
   if (Snd) {
-    I2cWrite (I2cMasterContext, I2C_CON, 0);
+    I2cWrite (I2cMasterContext, I2C_CON, I2cMasterContext->Config);
   }
 
   I2cWrite (I2cMasterContext, I2C_MRXADDR, I2C_MRXADDR_SET (1, SlaveAddress << 1 | 1));
@@ -729,7 +880,7 @@ I2cReadOperation (
       * and first rx read need to send start bit.
       */
     if (SndChunk) {
-      Con |= I2C_CON_MOD (I2C_MODE_RX);
+      Con |= I2C_CON_MOD (I2C_MODE_RX) | I2C_CON_ACTACK;
       I2cWrite (I2cMasterContext, I2C_CON, Con | I2cMasterContext->Config);
     } else {
       Con   |= I2C_CON_MOD (I2C_MODE_TRX);
@@ -863,7 +1014,7 @@ I2cWriteOperation (
       I2cWrite (
         I2cMasterContext,
         I2C_CON,
-        I2C_CON_EN |
+        I2C_CON_EN | I2C_CON_ACTACK |
         I2C_CON_MOD (I2C_MODE_TX) | I2cMasterContext->Config
         );
     }
@@ -926,6 +1077,8 @@ I2cStartRequest (
   UINTN               i;
   BOOLEAN             AtRuntime;
   EFI_TPL             Tpl;
+  UINTN               Wait;
+  EFI_STATUS          HwLockStatus = EFI_NOT_FOUND;
 
   ASSERT (RequestPacket != NULL);
   ASSERT (I2cMasterContext != NULL);
@@ -939,22 +1092,39 @@ I2cStartRequest (
 
   DEBUG ((DEBUG_VERBOSE, "I2cStartRequest.\n"));
 
-  if (!AtRuntime) {
-    // Disable (timer) interrupts.
-    Tpl = gBS->RaiseTPL (TPL_HIGH_LEVEL);
-  } else if (I2cMasterContext->RuntimeSupport) {
-    //
-    // TO-DO:
-    // Implement some synchronization mechanism between this code path
-    // and the HLOS I2C driver, to prevent a race condition.
-    //
-    // See: https://github.com/edk2-porting/edk2-rk3588/issues/70
-    //
-  }
-
   if ((Count > 2) || ((Count == 2) && (RequestPacket->Operation->Flags & I2C_FLAG_READ))) {
     DEBUG ((DEBUG_VERBOSE, "Not support more messages now, split them\n"));
     return EFI_INVALID_PARAMETER;
+  }
+
+  if (!AtRuntime) {
+    // Disable (timer) interrupts.
+    Tpl = gBS->RaiseTPL (TPL_HIGH_LEVEL);
+  } else {
+    if (!I2cMasterContext->RuntimeSupport) {
+      return EFI_UNSUPPORTED;
+    }
+
+    // RTC and telemetry runtime services may execute on different CPUs.
+    // Bound the wait even if a caller interrupted the current owner.
+    for (Wait = 0; InterlockedCompareExchange32 (&I2cMasterContext->RuntimeBusy, 0, 1) != 0; Wait++) {
+      if (Wait == ((I2cMasterContext->HwLock != 0) ? 200 + I2C_HWLOCK_WAIT_US / 10 : 200)) {
+        return EFI_NOT_READY;
+      }
+
+      MicroSecondDelay (10);
+    }
+
+    MemoryFence ();
+
+    // And for ACPI code, which can only take the hardware lock.
+    if (I2cMasterContext->HwLock != 0) {
+      HwLockStatus = I2cHwLockTake (I2cMasterContext->HwLock);
+      if (HwLockStatus == EFI_NOT_READY) {
+        InterlockedCompareExchange32 (&I2cMasterContext->RuntimeBusy, 1, 0);
+        return EFI_NOT_READY;
+      }
+    }
   }
 
   for (i = 0; i < Count; i++) {
@@ -997,8 +1167,13 @@ I2cStartRequest (
 
   if (!AtRuntime) {
     gBS->RestoreTPL (Tpl);
-  } else if (I2cMasterContext->RuntimeSupport) {
-    // TO-DO: See above.
+  } else {
+    MemoryFence ();
+    if (!EFI_ERROR (HwLockStatus)) {
+      MmioWrite32 (I2cMasterContext->HwLock, 0);
+    }
+
+    InterlockedCompareExchange32 (&I2cMasterContext->RuntimeBusy, 1, 0);
   }
 
   //
@@ -1160,7 +1335,7 @@ I2cEnableConf (
 {
   /* do nothing */
   if (I2cStatus != NULL) {
-    I2cStatus = EFI_SUCCESS;
+    *I2cStatus = EFI_SUCCESS;
   }
 
   if (Event != NULL) {
