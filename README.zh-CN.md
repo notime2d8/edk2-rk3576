@@ -29,6 +29,7 @@ BootROM -> U-Boot SPL -> TF-A BL31 -> EDK2 (BL33) -> 操作系统
 | [ArmSoM CM5-IO](docs/boards/cm5io.zh-CN.md) | `cm5io` | eMMC 或 SD 卡 | `CM5IO-emmc-edk2-<版本>.img`, `CM5IO-sdcard-edk2-<版本>.img` |
 | [Radxa ROCK 4D](docs/boards/rock4d.zh-CN.md) | `rock4d` | SPI NOR | `ROCK4D-spi-edk2-<版本>.img` |
 | [JLCLab (LCKFB) TaishanPi 3M](docs/boards/tspi3m.zh-CN.md) | `tspi3m` | eMMC 或 SD 卡 | `TaishanPi3M-emmc-edk2-<版本>.img`, `TaishanPi3M-sdcard-edk2-<版本>.img` |
+| [Anbernic RG Vita Pro](docs/boards/vitapro.md) | `vitapro` | SD 卡 | `VitaPro-sdcard.img` |
 
 <!-- /generated -->
 

@@ -41,7 +41,9 @@ On SD and eMMC the variable store travels inside the FIT as its last image,
 `nvdata`. The SPL loads it to `PcdFlashNvStorageVariableBase64`
 (<!-- generated:nvdata-load -->0x415C0000<!-- /generated -->) on every boot, and
 RkFvbDxe writes changes back to the same bytes of the card. That is the only
-way a saved variable gets back into memory on these media. `package.sh`
+way a saved variable gets back into memory on these media. A second copy goes
+right behind `nvdata` first, so a power cut during a save loses nothing
+(`FvbBackup.h`). `package.sh`
 takes the address and size from `RK3576.fdf`, finds where mkimage put
 `nvdata`, and checks that those bytes of the image are all `0xFF`.
 
@@ -81,7 +83,8 @@ which also moves the end of the table to the end of the eMMC.
 | `atf-2` | `0x40040000` | 116 KB | BL31 segment: main code + entry |
 | `atf-3` | `0x4005d000` | 7 KB | BL31 segment: coherent data |
 | `fdt` | none | 182 KB | the DTB the SPL uses |
-| `edk2` | `0x40800000` | 13312 KB | EDK2 as BL33; must match TF-A's `BL33_BASE` |
+| `edk2` | `0x40800000` | 4096 KB | EDK2 as BL33; must match TF-A's `BL33_BASE` |
+| `gap` | none | 9216 KB | unused: keeps `nvdata` in its place |
 | `nvdata` | `0x415c0000` | 192 KB | UEFI variable store (SD and eMMC images only) |
 
 <!-- /generated -->

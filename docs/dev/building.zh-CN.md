@@ -9,15 +9,16 @@ git clone https://github.com/gahingwoo/edk2-rk3576
 cd edk2-rk3576
 
 scripts/setup-host.sh          # 第一次运行，git pull 之后再运行
-scripts/build.sh   cm5io       # compile
-scripts/package.sh cm5io       # -> out/CM5IO/CM5IO-sdcard.img
+scripts/build.sh     vitapro   # compile
+scripts/build-spl.sh vitapro   # 第一级引导程序，一次即可
+scripts/package.sh   vitapro   # -> out/VitaPro/VitaPro-sdcard.img
 ```
 
-板子定义在 [`boards/`](https://github.com/gahingwoo/edk2-rk3576/tree/main/boards) 里：`rock4d`（Radxa ROCK 4D）、`cm5io`（ArmSoM CM5-IO）和 `tspi3m`（JLCLab (LCKFB) TaishanPi 3M）。
+板子定义在 [`boards/`](https://github.com/gahingwoo/edk2-rk3576/tree/main/boards) 里：`vitapro`（Anbernic RG Vita Pro）、`rock4d`（Radxa ROCK 4D）、`cm5io`（ArmSoM CM5-IO）和 `tspi3m`（JLCLab (LCKFB) TaishanPi 3M）。
 
 `scripts/build.sh <board> clean` 会先清空 `Build/` 和 `Conf/`。
 
-每次 push，CI 都会对每块板子运行这三个脚本。工作流文件是 [`.github/workflows/build.yml`](https://github.com/gahingwoo/edk2-rk3576/blob/main/.github/workflows/build.yml)。
+每次 push，CI 都会为 RG Vita Pro 运行这些脚本。工作流文件是 [`.github/workflows/build.yml`](https://github.com/gahingwoo/edk2-rk3576/blob/main/.github/workflows/build.yml)。
 
 ## 每个脚本做什么
 
@@ -63,6 +64,6 @@ scripts/fetch-linux-dt.sh
 ## 主机注意事项
 
 * **AArch64 主机**：上游 EDK2 里的 BaseTools 二进制是 x86_64 的。`setup-host.sh` 会检测到不匹配，并用主机编译器重新编译它们。
-* **GCC 10 到 13**：有几个警告变成了错误，而且 `-flto` 和 `-fstack-protector` 都会破坏独立运行（freestanding）的 EDK2 链接。`scripts/lib/tools_def_patch.py` 处理这三个问题，每次构建都从模板重新生成 `Conf/tools_def.txt`，所以重复运行结果不变。
+* **GCC**：`-flto` 和 `-fstack-protector` 都会破坏独立运行（freestanding）的 EDK2 链接。警告会让构建停止，只有少数靠推测得出的警告（例如 `maybe-uninitialized`）例外：它们只会显示出来，EDK2 自身就有三个。`scripts/lib/tools_def_patch.py` 负责这些设置，每次构建都从模板重新生成 `Conf/tools_def.txt`，所以重复运行结果不变。
 * **`PATH`**：`BinWrappers/PosixLike` 必须排在最前面。这些包装脚本通过相对于 `BASH_SOURCE` 的路径找到同目录的其他文件，所以通过别处的符号链接调用它们会让 `Trim` 出错。
 * **时钟偏差**：如果主机时钟比文件时间戳慢，`make` 会跳过本该重新编译的内容，并且照样以 0 退出。检查映像里的构建标记，或者 `touch` 你修改过的文件。

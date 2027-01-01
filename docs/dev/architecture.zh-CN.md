@@ -12,7 +12,7 @@ BootROM -> U-Boot SPL -> TF-A BL31 -> EDK2 (BL33) -> OS
 
 - BootROM 从 SPI NOR（ROCK 4D）或从 eMMC、SD 卡（CM5-IO、JLCLab (LCKFB) TaishanPi 3M）加载 idblock（DDR 初始化程序和 U-Boot SPL）。
 - SPL 加载一个 FIT：BL31、EDK2、SPL 自己用的 DTB，以及在 SD 和 eMMC 上的 UEFI 变量存储（[映像布局](image-layout.zh-CN.md)）。
-- BL31 用的是开源的 TF-A v2.14.0（`binaries/bl31.elf`）；只有这个文件不存在时才用 Rockchip 的 BL31。
+- BL31 用的是开源的 TF-A v2.14.0（`binaries/bl31.elf`）；不使用 Rockchip 的 BL31。
 - EDK2 作为 BL33 在 EL2 运行，起始地址 `0x40800000`。
 
 预编译的输入文件以及每个文件是怎样构建的，见 [binaries/README.md](https://github.com/gahingwoo/edk2-rk3576/blob/main/binaries/README.zh-CN.md)。

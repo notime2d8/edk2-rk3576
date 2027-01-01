@@ -37,7 +37,7 @@
 
 在 SD 和 eMMC 上，变量存储作为 FIT 的最后一个映像 `nvdata` 放在 FIT 里。每次启动时，SPL 把它加载到
 `PcdFlashNvStorageVariableBase64`（<!-- generated:nvdata-load -->0x415C0000<!-- /generated -->），RkFvbDxe 再把改动写回卡上同样的字节。
-在这些介质上，保存的变量只能通过这条路回到内存。`package.sh` 从 `RK3576.fdf` 取得地址和大小，找到 mkimage
+在这些介质上，保存的变量只能通过这条路回到内存。每次保存前，先在 `nvdata` 后面写一份副本，保存途中断电也不会丢失设置（`FvbBackup.h`）。`package.sh` 从 `RK3576.fdf` 取得地址和大小，找到 mkimage
 把 `nvdata` 放在哪里，并检查映像里这些字节全是 `0xFF`。
 
 所以，想保留设置的写入要停在 `nvdata` 扇区之前（[刷写固件](../flash.zh-CN.md#只更新固件保留其他内容)）。
@@ -67,7 +67,8 @@
 | `atf-2` | `0x40040000` | 116 KB | BL31 段：main code + entry |
 | `atf-3` | `0x4005d000` | 7 KB | BL31 段：coherent data |
 | `fdt` | 无 | 182 KB | SPL 用的 DTB |
-| `edk2` | `0x40800000` | 13312 KB | EDK2，作为 BL33；必须和 TF-A 的 `BL33_BASE` 一致 |
+| `edk2` | `0x40800000` | 4096 KB | EDK2，作为 BL33；必须和 TF-A 的 `BL33_BASE` 一致 |
+| `gap` | 无 | 9216 KB | 未使用：让 `nvdata` 保持原来的位置 |
 | `nvdata` | `0x415c0000` | 192 KB | UEFI 变量存储（只在 SD 和 eMMC 映像里） |
 
 <!-- /generated -->

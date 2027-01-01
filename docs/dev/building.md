@@ -11,18 +11,19 @@ git clone https://github.com/gahingwoo/edk2-rk3576
 cd edk2-rk3576
 
 scripts/setup-host.sh          # once, and after a git pull: packages, EDK2, patches, BaseTools
-scripts/build.sh   cm5io       # compile
-scripts/package.sh cm5io       # -> out/CM5IO/CM5IO-sdcard.img
+scripts/build.sh     vitapro   # compile
+scripts/build-spl.sh vitapro   # the first loader, once
+scripts/package.sh   vitapro   # -> out/VitaPro/VitaPro-sdcard.img
 ```
 
 Boards live in
 [`boards/`](https://github.com/gahingwoo/edk2-rk3576/tree/main/boards):
-`rock4d` (Radxa ROCK 4D), `cm5io` (ArmSoM CM5-IO) and `tspi3m` (JLCLab (LCKFB)
-TaishanPi 3M).
+`vitapro` (Anbernic RG Vita Pro), `rock4d` (Radxa ROCK 4D), `cm5io` (ArmSoM
+CM5-IO) and `tspi3m` (JLCLab (LCKFB) TaishanPi 3M).
 
 `scripts/build.sh <board> clean` wipes `Build/` and `Conf/` first.
 
-CI runs these three scripts for every board on every push. The workflow is
+CI runs these scripts for the RG Vita Pro on every push. The workflow is
 [`.github/workflows/build.yml`](https://github.com/gahingwoo/edk2-rk3576/blob/main/.github/workflows/build.yml).
 
 ## What each script does
@@ -87,9 +88,10 @@ you run `build` by hand, grep the log too.
 * **AArch64 hosts**: the BaseTools binaries in upstream EDK2 are x86_64.
   `setup-host.sh` detects the mismatch and rebuilds them with the host
   compiler.
-* **GCC 10 to 13**: several warnings became errors, and `-flto` and
-  `-fstack-protector` both break a freestanding EDK2 link.
-  `scripts/lib/tools_def_patch.py` handles all three, regenerating
+* **GCC**: `-flto` and `-fstack-protector` both break a freestanding EDK2
+  link. A warning stops the build, except the few kinds that only guess (such
+  as `maybe-uninitialized`): those are shown, and EDK2 itself has three.
+  `scripts/lib/tools_def_patch.py` sets all this up, regenerating
   `Conf/tools_def.txt` from the template each build so it stays idempotent.
 * **`PATH`**: `BinWrappers/PosixLike` must come first. The wrappers find their
   siblings through `BASH_SOURCE`-relative paths, so reaching them via a

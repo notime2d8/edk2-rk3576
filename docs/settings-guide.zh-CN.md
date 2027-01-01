@@ -66,7 +66,7 @@
 
 | 选项 | 作用 | 默认 | 什么时候改 |
 |---|---|---|---|
-| **CPU 最高频率**<br>CPU Maximum Frequency | Windows 下 CPU 的固定频率。第一次带屏幕启动时，固件可能会问一次。 | 1608 MHz | **最高（2208 / 2016 MHz）**更快也更热，只在风扇运转时使用。还没有在板子上测过。 |
+| **CPU 最高频率**<br>CPU Maximum Frequency | Windows 下 CPU 的固定频率。第一次带屏幕启动时，固件可能会问一次。 | 1608 MHz | **最高（2208 / 2016 MHz）**更快也更热，只在风扇运转时使用。 |
 | **GPU 电压**<br>GPU voltage | GPU 的供电电压。较高的一档让 Windows 显卡驱动用 702 MHz，而不是 594 MHz。 | 775 mV（702 MHz） | 没有风扇或太热时改成 **750 mV（594 MHz）**。 |
 | **截图保存位置**<br>Save Screenshots To | 菜单截图（Ctrl+Alt+F12）存到哪里。 | 自动（U盘优先） | 只想存到某一种存储上时。 |
 | **网络对时**<br>Network Time Sync | 接了网线时，每次启动从网络校准时钟。 | 启用 | 不允许本板访问时间服务器时禁用。 |
@@ -82,6 +82,7 @@
 | **强制输出**<br>Force Output | 没有检测到显示器时也输出画面。 | 启用 | 保持启用。不接屏幕的板子可以禁用，启动会快一点。 |
 | **复制输出**<br>Duplicate Output | 在所有接上的屏幕上显示菜单，都用第一个屏幕的模式。 | 禁用 | 想让两个相似的显示器都显示菜单时。DSI 屏幕和显示器同时接着时不要用：显示器不支持 DSI 屏幕的模式。 |
 | **屏幕旋转**<br>Screen Rotation | 旋转菜单。**默认**按 DSI 屏幕的安装方向显示。不影响 Windows 和 Linux。 | 默认 | 菜单方向不对时。 |
+| **固件文字大小**<br>Firmware Text Size | 旋转的 DSI 屏幕上固件菜单的文字大小。 | 正常 | 菜单太小，看不清或不好点时。 |
 | **屏幕亮度 (%)**<br>Screen Brightness (%) | 只有 TaishanPi 3M 有。开机时 DSI 屏幕的亮度，10 到 100。 | 60 | 进系统前屏幕太亮或太暗时。 |
 | **HDMI 信号模式**<br>HDMI Signaling | **DVI** 只发送画面，没有声音；**HDMI** 两者都发送。 | 自动 | 旧显示器颜色不对或没有画面时，试试 **DVI**。 |
 
@@ -100,7 +101,8 @@
 | **PCIe ECAM 兼容模式**<br>PCIe ECAM Compatibility Mode | ACPI 模式下怎样向系统提供 PCIe 设备。 | 自动 | 不要改。Windows 以外的系统找不到 NVMe 硬盘时，试试**单设备**。 |
 | **Windows 使用显卡驱动**<br>Windows graphics driver | Windows 使用显卡驱动（wddm-mali），还是自带的基本显示驱动。不影响 Linux。 | 开启 | 因为显卡驱动，Windows 停止响应或没有画面时：选**关闭**，进 Windows 更新或卸载驱动，再选**开启**。**仅下次启动关闭**会自动恢复为**开启**。关闭期间只有一种分辨率，没有 3D，显示器不会自动关闭。 |
 | **风扇模式**<br>Fan Mode | **常开**是全速。**性能**、**均衡**、**静音**由 Windows 在 50、60 或 70 C 时打开风扇。**关闭**则一直不转。 | 常开 | Windows 下风扇太吵时选**均衡**。只有散热片足够大时才选**关闭**。Linux 自己控制风扇。 |
-| **CPU 空闲状态**<br>CPU Idle States | 让空闲的 CPU 核心断电。 | 禁用 | 保持禁用：启用后 Windows 11 启动时蓝屏（0x5C）。 |
+| **CPU 空闲状态**<br>CPU Idle States | 让空闲的 CPU 核心断电。 | 禁用 | Vita 的 Windows 映像会自动启用它。其他情况保持禁用：没有定时器驱动 HalExtRk3576Timer 时，Windows 11 启动时蓝屏（0x5C）。 |
+| **现代待机 (S0 Idle)**<br>Modern Standby (S0 Idle) | 让 Windows 可以睡眠（现代待机）：屏幕关闭，板子更省电。 | 禁用 | 实验性。如果板子无法唤醒，请保持禁用。 |
 | **NPU（实验性）**<br>NPU (experimental) | 为 Windows 的 NPU 驱动打开 AI 处理器。 | 启用 | 不用 NPU、想省电时禁用。 |
 | **视频解码器（实验性）**<br>Video Decoder (experimental) | 为 Windows 驱动打开视频解码器。 | 启用 | 保持启用。Windows 的解码驱动有问题时禁用。 |
 | **USB-C DisplayPort（实验性）**<br>USB-C DisplayPort (experimental) | 只有 TaishanPi 3M 和 CM5-IO 有。在 Windows 里把 USB-C 口上的显示器用作第二个屏幕。 | 禁用 | 开机前接好 USB-C 显示器时。菜单仍显示在 HDMI 或 DSI 上。还没有在板子上测过。 |
@@ -127,7 +129,7 @@
 | **高级启动选项**<br>Advanced Boot Options | 添加、删除启动项，调整顺序。 | 缺少启动项或顺序不对时。 |
 | **从文件启动**<br>Boot From File | 从磁盘启动一个 EFI 文件，只这一次。 | 磁盘上有系统，但**启动管理器**里没有时。 |
 | **设置下次启动项**<br>Set Boot Next Value | 只用于下一次启动的启动项。 | 重启后想进一次另一个系统时。 |
-| **设置超时时间**<br>Set Time Out Value | 开机标志等待按键的时间，默认 5 秒。 | 来不及进菜单时。系统列表的等待时间在**启动设置**里。 |
+| **设置超时时间**<br>Set Time Out Value | 开机标志等待按键的时间，默认 3 秒。 | 来不及进菜单时。系统列表的等待时间在**启动设置**里。 |
 | **启动设备发现策略**<br>Boot Discovery Policy | 启动时查找哪些设备，默认是**连接所有设备**。 | 不要改。选得少了，可能找不到系统或 USB 键盘。 |
 | **驱动程序选项**<br>Driver Options | 启动时加载额外的 EFI 驱动程序。 | 不要改。 |
 | **控制台选项**<br>Console Options | 菜单显示在哪里、从哪些键盘读取。 | 不要改：设错了就看不到菜单。 |

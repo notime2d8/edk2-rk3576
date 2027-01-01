@@ -15,9 +15,9 @@ them.
    ```sh
    gh workflow run build.yml -R gahingwoo/edk2-rk3576 --ref <branch> -f version=0.5.0
    ```
-2. Download the artifacts of that run, or build every board yourself
+2. Download the artifacts of that run, or build the board yourself
    (`scripts/build.sh`, `scripts/build-spl.sh`, `scripts/package.sh` and
-   `scripts/features.py board` for `rock4d`, `cm5io`, `tspi3m`).
+   `scripts/features.py board` for `vitapro`).
 
    ```sh
    gh run download <run-id> -R gahingwoo/edk2-rk3576 -D artifacts

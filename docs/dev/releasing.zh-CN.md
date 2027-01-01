@@ -11,7 +11,7 @@
    ```sh
    gh workflow run build.yml -R gahingwoo/edk2-rk3576 --ref <branch> -f version=0.5.0
    ```
-2. 下载这次运行的工件，或者自己构建每块板子（对 `rock4d`、`cm5io`、`tspi3m` 运行 `scripts/build.sh`、`scripts/build-spl.sh`、`scripts/package.sh` 和 `scripts/features.py board`）。
+2. 下载这次运行的工件，或者自己构建（对 `vitapro` 运行 `scripts/build.sh`、`scripts/build-spl.sh`、`scripts/package.sh` 和 `scripts/features.py board`）。
 
    ```sh
    gh run download <run-id> -R gahingwoo/edk2-rk3576 -D artifacts

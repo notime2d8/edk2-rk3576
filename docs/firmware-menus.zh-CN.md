@@ -48,8 +48,9 @@ Google 地址。它在后台运行，不会拖慢启动；拿到地址后 10 秒
 
 ## 操作系统写入的启动项
 
-在 SPI NOR 上（ROCK 4D），`efibootmgr` 或 `bcdboot` 写的启动项会立即保存。在 eMMC 上（CM5-IO、JLCLab (LCKFB) TaishanPi 3M），
-除了 BootNext，这些改动在下次复位时丢失，除非打开 "Save OS Variable Changes to eMMC"（实验性，默认关）；
+在 SPI NOR 上（ROCK 4D），`efibootmgr` 或 `bcdboot` 写的启动项会立即保存。RG Vita Pro 在重启时保留它们，并在下次启动时保存；
+写入后直接关机则会丢失。在 eMMC 上（CM5-IO、JLCLab (LCKFB) TaishanPi 3M），
+这些改动在下次复位时丢失，除非打开 "Save OS Variable Changes to eMMC"（实验性，默认关）；
 打开后固件会在操作系统重启或关机时写入 eMMC。只在 TaishanPi 3M 上测过。
 
 ## Windows 启动项

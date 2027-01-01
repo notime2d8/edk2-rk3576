@@ -62,10 +62,12 @@ RTC" or "not set".
 ## Boot entries written by an OS
 
 On SPI NOR (ROCK 4D) entries written by `efibootmgr` or `bcdboot` are saved
-at once. On eMMC (CM5-IO, JLCLab (LCKFB) TaishanPi 3M) they are lost at the next reset,
-except BootNext, unless "Save OS Variable Changes to eMMC" (experimental,
-off by default) is on; then the firmware writes them when the OS restarts
-or shuts down. Tested on the TaishanPi 3M only.
+at once. The RG Vita Pro keeps them through a restart and saves them at the
+next start; shutting down right after writing them loses them. On eMMC (CM5-IO,
+JLCLab (LCKFB) TaishanPi 3M) they are lost at the next reset, unless "Save OS
+Variable Changes to eMMC" (experimental, off by default) is on; then the
+firmware writes them when the OS restarts or shuts down. Tested on the
+TaishanPi 3M only.
 
 ## Windows boot entry
 

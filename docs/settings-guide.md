@@ -66,7 +66,7 @@ Names and defaults in these tables come from the menu's source, and CI checks th
 
 | Option | What it does | Default | When to change it |
 |---|---|---|---|
-| **CPU Maximum Frequency**<br>CPU 最高频率 | The fixed CPU clock under Windows. The firmware may ask for it once, on the first start with a screen. | 1608 MHz | **Max (2208 / 2016 MHz)** is faster and hotter, only with a running fan. Not tested on a board yet. |
+| **CPU Maximum Frequency**<br>CPU 最高频率 | The fixed CPU clock under Windows. The firmware may ask for it once, on the first start with a screen. | 1608 MHz | **Max (2208 / 2016 MHz)** is faster and hotter, only with a running fan. |
 | **GPU voltage**<br>GPU 电压 | The GPU supply voltage. The higher one lets the Windows GPU driver run 702 MHz instead of 594 MHz. | 775 mV (702 MHz) | Set **750 mV (594 MHz)** when the board has no fan or gets too hot. |
 | **Save Screenshots To**<br>截图保存位置 | Where a screenshot of the menu (Ctrl+Alt+F12) is saved. | Automatic (USB stick first) | You want it on one kind of storage only. |
 | **Network Time Sync**<br>网络对时 | Sets the clock from the internet at each start when a network cable is in. | Enabled | Disable it if the board must not contact time servers. |
@@ -82,6 +82,7 @@ Names and defaults in these tables come from the menu's source, and CI checks th
 | **Force Output**<br>强制输出 | Sends a picture even when no monitor is detected. | Enabled | Leave it on. Disable it on a board without a screen, for a slightly faster start. |
 | **Duplicate Output**<br>复制输出 | Shows the menu on all connected screens, in the mode of the first. | Disabled | You want the menu on two similar monitors. Not with a DSI screen and a monitor together: the monitor cannot show the DSI screen's mode. |
 | **Screen Rotation**<br>屏幕旋转 | Turns the menu. **Default** follows how a DSI screen is mounted. Windows and Linux are not affected. | Default | The menu is sideways or upside down. |
+| **Firmware Text Size**<br>固件文字大小 | The size of the firmware's own menus on a rotated DSI screen. | Normal | The menus are too small to read or to touch. |
 | **Screen Brightness (%)**<br>屏幕亮度 (%) | Only on TaishanPi 3M. The brightness of the DSI screen at start, 10 to 100. | 60 | The screen is too bright or too dark before the system starts. |
 | **HDMI Signaling**<br>HDMI 信号模式 | **DVI** sends the picture without sound; **HDMI** sends both. | Auto | Wrong colours or no picture on an old monitor: try **DVI**. |
 
@@ -100,7 +101,8 @@ Names and defaults in these tables come from the menu's source, and CI checks th
 | **PCIe ECAM Compatibility Mode**<br>PCIe ECAM 兼容模式 | How PCIe devices are shown to the system in ACPI mode. | Auto | Leave it. Try **Single Device** when a system other than Windows does not see the NVMe drive. |
 | **Windows graphics driver**<br>Windows 使用显卡驱动 | Whether Windows uses the graphics driver (wddm-mali) or its own basic display driver. Linux is not affected. | On | Windows hangs or shows nothing because of the graphics driver: **Off**, start Windows, update or remove the driver, then **On**. **Off, next start only** goes back to **On** by itself. While it is off there is one resolution and no 3D, and the monitor does not switch off. |
 | **Fan Mode**<br>风扇模式 | **Always on** is full speed. **Performance**, **Balanced** and **Quiet** let Windows switch the fan on at 50, 60 or 70 C. **Off** keeps it off. | Always on | The fan is too loud under Windows: **Balanced**. **Off** only with a large heatsink. Linux controls the fan itself. |
-| **CPU Idle States**<br>CPU 空闲状态 | Lets idle CPU cores power down. | Disabled | Leave it off: Windows 11 stops with a blue screen (0x5C) when it is on. |
+| **CPU Idle States**<br>CPU 空闲状态 | Lets idle CPU cores power down. | Disabled | The Vita's Windows image turns it on by itself. Leave it off otherwise: without the timer driver HalExtRk3576Timer Windows 11 stops with a blue screen (0x5C). |
+| **Modern Standby (S0 Idle)**<br>现代待机 (S0 Idle) | Lets Windows sleep (Modern Standby): the screen goes off and the board uses less power. | Disabled | Experimental. Leave it off if the board does not wake up. |
 | **NPU (experimental)**<br>NPU（实验性） | Turns on the AI processor for the Windows NPU driver. | Enabled | Disable it if you do not use the NPU and want to save power. |
 | **Video Decoder (experimental)**<br>视频解码器（实验性） | Turns on the video decoder for the Windows driver. | Enabled | Leave it on. Disable it when Windows has trouble with its driver. |
 | **USB-C DisplayPort (experimental)**<br>USB-C DisplayPort（实验性） | Only on TaishanPi 3M and CM5-IO. A monitor on the USB-C port as a second screen in Windows. | Disabled | You connect a USB-C monitor before power-on. The menu itself stays on HDMI or DSI. Not tested on a board yet. |
@@ -127,7 +129,7 @@ Names and defaults in these tables come from the menu's source, and CI checks th
 | **Advanced Boot Options**<br>高级启动选项 | Add, delete and reorder boot entries. | An entry is missing or in the wrong place. |
 | **Boot From File**<br>从文件启动 | Starts one EFI file from a disk, once. | A system is on the disk but not in **Boot Manager**. |
 | **Set Boot Next Value**<br>设置下次启动项 | The entry for the next start only. | You want another system once, after a restart. |
-| **Set Time Out Value**<br>设置超时时间 | How long the logo waits for a key. The default is 5 seconds. | You miss the moment to enter the menu. The list of systems has its own time in **Boot Settings**. |
+| **Set Time Out Value**<br>设置超时时间 | How long the logo waits for a key. The default is 3 seconds. | You miss the moment to enter the menu. The list of systems has its own time in **Boot Settings**. |
 | **Boot Discovery Policy**<br>启动设备发现策略 | Which devices the firmware looks for at start. The default is **Connect All Devices**. | Leave it. With less, a system or a USB keyboard may not be found. |
 | **Driver Options**<br>驱动程序选项 | Loads extra EFI drivers at start. | Leave it. |
 | **Console Options**<br>控制台选项 | Where the menu is shown and which keyboards it reads. | Leave it: a wrong value leaves you without a menu. |
