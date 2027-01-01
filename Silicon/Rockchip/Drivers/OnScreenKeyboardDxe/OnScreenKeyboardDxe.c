@@ -344,7 +344,7 @@ OskSetState (
   IN EFI_KEY_TOGGLE_STATE               *KeyToggleState
   )
 {
-  return EFI_UNSUPPORTED;
+  return (KeyToggleState == NULL) ? EFI_INVALID_PARAMETER : EFI_SUCCESS;
 }
 
 STATIC
