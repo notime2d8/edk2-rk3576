@@ -15,6 +15,11 @@
 
 #include "DwMmcHcDxe.h"
 
+//
+// One millisecond each, and the commands' own time.
+//
+#define SD_POWER_UP_TRIES  1000
+
 /**
   Send command GO_IDLE_STATE to the device to make it go to Idle State.
 
@@ -832,6 +837,11 @@ SdCardSetBusMode (
 
   Capability = &Private->Capability[0];
 
+  //
+  // A version 1 card is not asked: nothing above default speed, mode 0.
+  //
+  ZeroMem (SwitchResp, sizeof (SwitchResp));
+
   if ((Capability->BusWidth == 1) || (Capability->BusWidth == 4)) {
     BusWidths &= Capability[0].BusWidth;
   } else {
@@ -938,6 +948,8 @@ SdCardSetBusMode (
     return Status;
   }
 
+  Private->SdClockFreq = MIN (ClockFreq * 1000, Capability->BaseClkFreq);
+
   return Status;
 }
 
@@ -947,6 +959,7 @@ SdCardIdentification (
   )
 {
   EFI_STATUS                     Status;
+  UINTN                          Try;
   UINTN                          DevBase;
   EFI_SD_MMC_PASS_THRU_PROTOCOL  *PassThru;
   UINT32                         Ocr;
@@ -961,6 +974,9 @@ SdCardIdentification (
   DevBase    = Private->DevBase;
   PassThru   = &Private->PassThru;
   SdVersion1 = FALSE;
+
+  Private->SdClockFreq = 0;
+
   //
   // 1. Send Cmd0 to the device
   //
@@ -1035,6 +1051,7 @@ SdCardIdentification (
   //    Note here we only support the cards complied with SD physical
   //    layer simplified spec version 2.0 and version 3.0 and above.
   //
+  Try = 0;
   do {
     Status = SdCardSendOpCond (PassThru, 0, Ocr, S18r, Xpc, TRUE, &Ocr);
     if (EFI_ERROR (Status)) {
@@ -1048,7 +1065,21 @@ SdCardIdentification (
         ));
       return EFI_DEVICE_ERROR;
     }
-  } while ((Ocr & BIT31) == 0);
+
+    if ((Ocr & BIT31) != 0) {
+      break;
+    }
+
+    //
+    // A card has one second to get ready.
+    //
+    if (++Try > SD_POWER_UP_TRIES) {
+      DEBUG ((DEBUG_ERROR, "SdCardIdentification: the card does not get ready, Ocr %x\n", Ocr));
+      return EFI_TIMEOUT;
+    }
+
+    MicroSecondDelay (1000);
+  } while (TRUE);
 
   Status = SdCardAllSendCid (PassThru);
   if (EFI_ERROR (Status)) {

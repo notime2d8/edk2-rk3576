@@ -48,11 +48,17 @@ extern EFI_DRIVER_BINDING_PROTOCOL   gDwMmcHcDriverBinding;
 //
 #define DW_MMC_HC_ENUM_TIMER  EFI_TIMER_PERIOD_MILLISECONDS(100)
 
+//
+// Starts of a card that fails before it is left alone until it is taken out.
+//
+#define DW_MMC_INIT_TRIES  3
+
 typedef struct {
   BOOLEAN                 Enable;
   EFI_SD_MMC_SLOT_TYPE    SlotType;
   BOOLEAN                 MediaPresent;
   BOOLEAN                 Initialized;
+  UINT8                   InitFailures;    // failed starts of the card that is in
   SD_MMC_CARD_TYPE        CardType;
 } DW_MMC_HC_SLOT;
 
@@ -90,6 +96,16 @@ typedef struct {
   UINT64                           MaxCurrent[DW_MMC_HC_MAX_SLOT];
 
   UINT32                           ControllerVersion;
+  //
+  // FIFO transfers by command index: how many ended with a clean data status,
+  // and how many with an error in it (both stop at 255).
+  //
+  UINT8                            CleanTransfers[64];
+  UINT8                            FlaggedTransfers[64];
+  //
+  // The SD card's clock in kHz once it is set up, 0 before that.
+  //
+  UINT32                           SdClockFreq;
 } DW_MMC_HC_PRIVATE_DATA;
 
 #define DW_MMC_HC_TRB_SIG  SIGNATURE_32 ('D', 'T', 'R', 'B')
@@ -123,6 +139,7 @@ typedef struct {
 
   BOOLEAN                                UseFifo;
   BOOLEAN                                UseBE;               // Big-endian
+  BOOLEAN                                AutoStop;            // CMD12 follows by itself
 
   DW_MMC_HC_PRIVATE_DATA                 *Private;
 } DW_MMC_HC_TRB;
@@ -150,6 +167,20 @@ typedef struct {
 //
 // Prototypes
 //
+
+/**
+  Tell whether the packet is a block read or write (CMD17, 18, 24, 25). These
+  can be repeated as they are; the index values are the same for SD and eMMC.
+
+  @param[in] Packet         A pointer to the SD command data structure.
+
+  @retval TRUE              It is a block read or write with data.
+
+**/
+BOOLEAN
+DwMmcIsBlockTransfer (
+  IN EFI_SD_MMC_PASS_THRU_COMMAND_PACKET  *Packet
+  );
 
 /**
   Execute card identification procedure.
@@ -729,6 +760,17 @@ EFI_STATUS
 DwMmcWaitTrbEnv (
   IN DW_MMC_HC_PRIVATE_DATA  *Private,
   IN DW_MMC_HC_TRB           *Trb
+  );
+
+/**
+  Bring the controller back to idle after a failed command or transfer.
+
+  @param[in] Private        A pointer to the DW_MMC_HC_PRIVATE_DATA instance.
+
+**/
+VOID
+DwMmcHcRecover (
+  IN DW_MMC_HC_PRIVATE_DATA  *Private
   );
 
 /**
