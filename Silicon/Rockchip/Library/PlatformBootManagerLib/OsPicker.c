@@ -313,7 +313,8 @@ SetupScan (
 
   for (Index = 0; (Index < HandleCount) && (mVolumeCount < SETUP_MAX_VOLUMES); Index++) {
     Volume       = &mVolumes[mVolumeCount];
-    Volume->Path = DevicePathFromHandle (Handles[Index]);
+    // A copy: the drive may be unplugged while the list is on the screen.
+    Volume->Path = DuplicateDevicePath (DevicePathFromHandle (Handles[Index]));
     if (Volume->Path == NULL) {
       continue;
     }

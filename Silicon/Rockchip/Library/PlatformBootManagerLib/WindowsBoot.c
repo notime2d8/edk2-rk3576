@@ -47,6 +47,7 @@
 #include <Uefi.h>
 #include <Guid/FileInfo.h>
 #include <Guid/GlobalVariable.h>
+#include <Library/PrintLib.h>
 #include <Library/UefiBootManagerLib.h>
 #include <Protocol/DevicePath.h>
 #include <Protocol/PartitionInfo.h>
@@ -659,6 +660,10 @@ PlatformSyncWindowsBootOptions (
   BOOLEAN                       WasSeen;
   BOOLEAN                       FromBcd;
 
+  for (EspIndex = 0; EspIndex < mFoundEspCount; EspIndex++) {
+    FreePool (mFoundEsps[EspIndex].DevicePath);
+  }
+
   mFoundEspCount = 0;
   ZeroMem (mFoundNames, sizeof (mFoundNames));
   EspCount       = WindowsFindEsps (Esps);
@@ -799,13 +804,22 @@ PlatformSyncWindowsBootOptions (
 
   EfiBootManagerFreeLoadOptions (BootOptions, BootOptionCount);
 
+  //
+  // Kept for the boot menu, with device paths of their own: a drive's paths
+  // are freed when it is unplugged.
+  //
   for (EspIndex = 0; EspIndex < EspCount; EspIndex++) {
     WindowsPartitionKey (&Esps[EspIndex], &Key);
-    mFoundEsps[EspIndex] = Esps[EspIndex];
-    mFoundSeen[EspIndex] = WbpSeenIndex (Seen, SeenCount, &Key);
-  }
+    mFoundEsps[EspIndex]            = Esps[EspIndex];
+    mFoundEsps[EspIndex].DevicePath = DuplicateDevicePath (Esps[EspIndex].DevicePath);
+    if (mFoundEsps[EspIndex].DevicePath == NULL) {
+      break;
+    }
 
-  mFoundEspCount = EspCount;
+    mFoundEsps[EspIndex].Hd = WindowsHdNode (mFoundEsps[EspIndex].DevicePath);
+    mFoundSeen[EspIndex]    = WbpSeenIndex (Seen, SeenCount, &Key);
+    mFoundEspCount++;
+  }
 
   if (SeenChanged) {
     Status = gRT->SetVariable (

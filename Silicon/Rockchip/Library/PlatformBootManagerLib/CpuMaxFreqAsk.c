@@ -18,7 +18,12 @@
  *      that never chose); any key stops the countdown;
  *    - keys: Up/Down (a drag on the touch screen) move, Enter (a tap)
  *      chooses, 1 and 2 choose directly, Esc (two fingers, long press)
- *      takes the default.
+ *      takes the default.  A handheld's own buttons give the same keys
+ *      (the RG Vita Pro's ButtonsDxe: d-pad, A = Enter, B = Esc); they are
+ *      connected here, as this runs before BDS connects every console;
+ *    - the default named is the board's own (PcdCPUBClusterClockHz);
+ *    - never on a board whose default is Max (PcdCpuMaxFreqDefault = 1, the
+ *      RG Vita Pro): there is nothing higher to offer.
  *
  *  A choice that differs from what this boot ran with is written to
  *  CpuMaxFreq and the board restarts, so the rails and clocks are set by
@@ -35,6 +40,7 @@
 #include <Uefi.h>
 #include <Library/BaseLib.h>
 #include <Library/DebugLib.h>
+#include <Library/MemoryAllocationLib.h>
 #include <Library/PcdLib.h>
 #include <Library/PrintLib.h>
 #include <Library/UefiBootServicesTableLib.h>
@@ -58,15 +64,17 @@ extern EFI_GUID  gRK3576DxeFormSetGuid;
 #define CPU_MAX_FREQ_ASKED     L"CpuMaxFreqAsked"
 #define ASK_TIMEOUT_SECONDS    10
 
+STATIC CHAR16        mDefaultChoice[64];
+STATIC CHAR16        mIntro[80];
 STATIC CONST CHAR16  *mChoice[2] = {
-  L"1608 MHz (default, runs cooler)",
+  mDefaultChoice,
   L"Max: 2208 MHz (faster, needs cooling)"
 };
 
 STATIC CONST CHAR16  *mText[] = {
   L"CPU maximum frequency",
   L"",
-  L"This board can run its CPU above the default 1608 MHz: 2208 MHz on the",
+  mIntro,
   L"big cores and 2016 MHz on the little ones. Max raises the CPU voltages to",
   L"the top operating points of mainline Linux. It is faster, but the board",
   L"gets hotter: use it only with a heatsink or a fan. Without cooling it can",
@@ -81,6 +89,33 @@ STATIC CONST CHAR16  *mText[] = {
 };
 
 #define TEXT_CHOICE_ROW  8
+
+/**
+  Connect every console input device that is not connected yet.  This runs
+  before BDS connects all devices, and a device that is not in the ConIn
+  variable (a board's GPIO buttons on its first boot) would otherwise not
+  reach gST->ConIn until then.
+**/
+STATIC
+VOID
+CpuMaxFreqConnectInputs (
+  VOID
+  )
+{
+  EFI_HANDLE  *Handles;
+  UINTN       Count;
+  UINTN       Index;
+
+  if (EFI_ERROR (gBS->LocateHandleBuffer (ByProtocol, &gEfiConsoleInDeviceGuid, NULL, &Count, &Handles))) {
+    return;
+  }
+
+  for (Index = 0; Index < Count; Index++) {
+    gBS->ConnectController (Handles[Index], NULL, NULL, TRUE);
+  }
+
+  FreePool (Handles);
+}
 
 /**
   Is there a screen to ask on?
@@ -146,9 +181,9 @@ CpuMaxFreqDraw (
   Out->SetAttribute (Out, EFI_TEXT_ATTR (EFI_LIGHTGRAY, EFI_BLACK));
   Out->SetCursorPosition (Out, Column, Row + ARRAY_SIZE (mText));
   if (Counting) {
-    UnicodeSPrint (Hint, sizeof (Hint), L"Up/Down (drag) to move, Enter (tap) to choose. %u s left.", (UINT32)SecondsLeft);
+    UnicodeSPrint (Hint, sizeof (Hint), L"Up/Down (drag) move, A/Enter (tap) choose, B/Esc default. %u s left.", (UINT32)SecondsLeft);
   } else {
-    UnicodeSPrint (Hint, sizeof (Hint), L"Up/Down (drag) to move, Enter (tap) to choose.");
+    UnicodeSPrint (Hint, sizeof (Hint), L"Up/Down (drag) move, A/Enter (tap) choose, B/Esc default.");
   }
 
   UnicodeSPrint (Line, sizeof (Line), L"%-*s", Width, Hint);
@@ -188,6 +223,13 @@ PlatformAskCpuMaxFreqOnce (
     return;
   }
 
+  //
+  // A board whose default is already Max has nothing to offer: no question.
+  //
+  if (FixedPcdGet8 (PcdCpuMaxFreqDefault) == CPU_MAX_FREQ_MAX) {
+    return;
+  }
+
   Size = sizeof (Asked);
   if (!EFI_ERROR (gRT->GetVariable (CPU_MAX_FREQ_ASKED, &gRK3576DxeFormSetGuid, NULL, &Size, &Asked))) {
     return;
@@ -204,6 +246,10 @@ PlatformAskCpuMaxFreqOnce (
   {
     Current = FixedPcdGet8 (PcdCpuMaxFreqDefault);
   }
+
+  UnicodeSPrint (mDefaultChoice, sizeof (mDefaultChoice), L"%u MHz (default, runs cooler)", (UINT32)(PcdGet64 (PcdCPUBClusterClockHz) / 1000000));
+  UnicodeSPrint (mIntro, sizeof (mIntro), L"This board can run its CPU above the default %u MHz: 2208 MHz on the", (UINT32)(PcdGet64 (PcdCPUBClusterClockHz) / 1000000));
+  CpuMaxFreqConnectInputs ();
 
   Out = gST->ConOut;
   if (EFI_ERROR (Out->QueryMode (Out, Out->Mode->Mode, &Columns, &Rows))) {
@@ -282,7 +328,7 @@ PlatformAskCpuMaxFreqOnce (
   Out->SetAttribute (Out, EFI_TEXT_ATTR (EFI_LIGHTGRAY, EFI_BLACK));
   Out->ClearScreen (Out);
 
-  DEBUG ((DEBUG_INFO, "CpuMaxFreqAsk: %a\n", (Choice == CPU_MAX_FREQ_MAX) ? "Max" : "1608 MHz"));
+  DEBUG ((DEBUG_INFO, "CpuMaxFreqAsk: %a\n", (Choice == CPU_MAX_FREQ_MAX) ? "Max" : "default"));
 
   if (Choice != Current) {
     Status = gRT->SetVariable (L"CpuMaxFreq", &gRK3576DxeFormSetGuid, CPU_MAX_FREQ_VAR_ATTR, sizeof (Choice), &Choice);
