@@ -39,19 +39,18 @@
   UefiBootServicesTableLib
   UefiDriverEntryPoint
   RockchipPlatformLib
+  Rk3576UsbDpPhyLib
   DevicePathLib
   UefiLib
 
 [FixedPcd]
-  gRockchipTokenSpaceGuid.PcdOhciSize
-  gRockchipTokenSpaceGuid.PcdEhciBaseAddress
-  gRockchipTokenSpaceGuid.PcdNumEhciController
-  gRockchipTokenSpaceGuid.PcdEhciSize
   gRockchipTokenSpaceGuid.PcdDwc3BaseAddresses
   gRockchipTokenSpaceGuid.PcdDwc3Size
 
 [FixedPcd]
   gRK3576TokenSpaceGuid.PcdUsbCDeviceWaitMs
+  gRK3576TokenSpaceGuid.PcdUsbCGuardedHandoff
+  gRK3576TokenSpaceGuid.PcdUsbCLateAttachTest
   gRK3576TokenSpaceGuid.PcdUsbDevicePortConnector
   gRK3576TokenSpaceGuid.PcdUsbDevicePortMarking
   gRK3576TokenSpaceGuid.PcdUsbDiskBoardId
@@ -62,7 +61,7 @@
   gRK3576TokenSpaceGuid.PcdUsbcDp
 
 [Protocols]
-  gOhciDeviceProtocolGuid           ## PRODUCES
+  gRockchipUsbCParkProtocolGuid     ## CONSUMES
   gEfiUsb2HcProtocolGuid            ## CONSUMES
   gEdkiiNonDiscoverableDeviceProtocolGuid  ## CONSUMES
   gEfiPciIoProtocolGuid             ## CONSUMES
