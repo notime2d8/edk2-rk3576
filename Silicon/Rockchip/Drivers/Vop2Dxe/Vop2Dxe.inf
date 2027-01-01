@@ -40,7 +40,6 @@
   UefiBootServicesTableLib
   UefiDriverEntryPoint
   UefiLib
-  CruLib
 
 [Guids]
   gFdtTableGuid
@@ -51,6 +50,9 @@
 
 [Pcd]
   gRK3576TokenSpaceGuid.PcdFdtForceGop
+
+[FixedPcd]
+  gRK3576TokenSpaceGuid.PcdVop2MipiDclkVpll
 
 [Depex]
   TRUE
