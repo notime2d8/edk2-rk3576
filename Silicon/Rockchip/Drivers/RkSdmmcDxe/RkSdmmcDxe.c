@@ -86,7 +86,7 @@ STATIC DW_MMC_HC_SLOT_CAP  mDwMmcCapability = {
   .SlotType    = RemovableSlot,
   .CardType    = SdCardType,
   .Voltage30   = 1,
-  .BaseClkFreq = 52000
+  .BaseClkFreq = 25000
 };
 
 STATIC
@@ -156,7 +156,10 @@ RkSdmmcDxeInitialize (
     return EFI_SUCCESS;
   }
 
-  RkSdmmcSetClockRate (mDwMmcCapability.BaseClkFreq * 1000);
+  //
+  // The controller always halves the clock it is given.
+  //
+  RkSdmmcSetClockRate (mDwMmcCapability.BaseClkFreq * 1000 * 2);
 
   Status = gBS->InstallMultipleProtocolInterfaces (
                   &mDwMmcCapability.Controller,

@@ -63,6 +63,7 @@
   gEfiVariableGuid
   gEfiEventReadyToBootGuid
   gEfiEndOfDxeEventGroupGuid
+  gEfiEventBeforeExitBootServicesGuid
   gEfiEventExitBootServicesGuid
   gEfiGlobalVariableGuid
   gRK3576DxeFormSetGuid

@@ -3,12 +3,13 @@
  *  Variable writes an OS makes after ExitBootServices, on SD and eMMC.
  *
  *  The store on these media is a DRAM buffer that only the boot-time NV dump
- *  writes back.  Nothing on RK3576 that firmware can reach keeps a value
- *  through the reset TF-A makes for SYSTEM_RESET: DRAM reads back as zeros
- *  (canary grid in RkFvbDxe.c), and the PMU1 GRF OS registers are cleared
- *  too, whatever the TRM says (Shell mm + reset on the TaishanPi 3M).  So
- *  the medium is the only place, and the one moment the firmware may drive
- *  it is the ResetSystem() an OS makes after it stopped using it.
+ *  writes back.  RkFvbDxe.c keeps such writes in reserved DRAM for the next
+ *  start.  That holds through a restart on the RG Vita Pro (LPDDR4X, tested),
+ *  not on the TaishanPi 3M: there DRAM reads back as zeros (canary grid in
+ *  RkFvbDxe.c), and the PMU1 GRF OS registers are cleared too, whatever the
+ *  TRM says.  A power-off loses it everywhere.  Then the medium is the only
+ *  place, and the one moment the firmware may drive it is the ResetSystem()
+ *  an OS makes after it stopped using it.
  *
  *  On eMMC, optionally, a small polled driver for the SDHCI resets the
  *  controller and the card there and starts from CMD0, since the OS may

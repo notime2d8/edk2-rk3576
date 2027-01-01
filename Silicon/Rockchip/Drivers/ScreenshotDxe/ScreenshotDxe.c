@@ -385,7 +385,11 @@ ShotSave (
         File->Delete (File);      // closes it too
       } else {
         Status = File->Flush (File);
-        File->Close (File);
+        if (EFI_ERROR (Status)) {
+          File->Delete (File);
+        } else {
+          File->Close (File);
+        }
       }
 
       Dir->Close (Dir);

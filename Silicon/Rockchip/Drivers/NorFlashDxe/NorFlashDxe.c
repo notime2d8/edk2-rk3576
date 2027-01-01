@@ -462,7 +462,7 @@ SNOR_WaitBusy (
     NanoSecondDelay (500);
   }
 
-  DEBUG ((DEBUG_SNOR, "%s error %ld\n", __func__, timeout));
+  DEBUG ((DEBUG_SNOR, "%a error %ld\n", __func__, timeout));
 
   return RETURN_NOT_READY;
 }
@@ -641,7 +641,7 @@ HAL_SNOR_ReadData (
     size = MIN (READ_MAX_IOSIZE, remain);
     ret  = SNOR_ReadData (nor, from, size, pBuf);
     if (ret != (RETURN_STATUS)size) {
-      DEBUG ((DEBUG_SNOR, "%s %lu ret= %ld\n", __func__, from >> 9, ret));
+      DEBUG ((DEBUG_SNOR, "%a %lu ret= %ld\n", __func__, from >> 9, ret));
 
       return ret;
     }
@@ -685,7 +685,7 @@ HAL_SNOR_ProgData (
     SNOR_WriteEnable (nor);
     ret = SNOR_WriteData (nor, to, size, pBuf);
     if (ret != (RETURN_STATUS)size) {
-      DEBUG ((DEBUG_SNOR, "%s %lu ret= %ld\n", __func__, to >> 9, ret));
+      DEBUG ((DEBUG_SNOR, "%a %lu ret= %ld\n", __func__, to >> 9, ret));
 
       return ret;
     }

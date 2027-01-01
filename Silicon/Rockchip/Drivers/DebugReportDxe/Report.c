@@ -379,7 +379,7 @@ ReportLog (
     CopyMem (Copy, Start + Head, Length);
   } else {
     // wrapped: from the head to the end, then from the start to the tail
-    Length = Size - 1 - Head;
+    Length = Size - Head;
     CopyMem (Copy, Start + Head, Length);
     CopyMem (Copy + Length, Start, Tail);
     Length += Tail;

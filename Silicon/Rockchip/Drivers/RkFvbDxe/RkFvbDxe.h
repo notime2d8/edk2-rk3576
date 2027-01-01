@@ -150,9 +150,9 @@ typedef struct {
 } FVB_RT_CANARY;
 
 //
-// RkFvbRt.c: BootNext through a PMU GRF OS register, and the optional write
-// of the store to the eMMC from the ResetSystem() an OS makes.  The setup
-// option is this UINT8 variable in the RK3576Dxe formset (0 = off).
+// RkFvbRt.c: the optional write of the store to the eMMC from the
+// ResetSystem() an OS makes.  The setup option is this UINT8 variable in the
+// RK3576Dxe formset (0 = off).
 //
 #define RT_EMMC_COMMIT_VARIABLE  L"RtVarEmmcCommit"
 

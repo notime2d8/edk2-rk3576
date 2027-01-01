@@ -132,17 +132,6 @@ SerialPortWriteChar (
   }
 
   MmioWrite8 (UART_THR_REG, (UINT8)scShowChar);
-
-  ulLoop = 0;
-  while (ulLoop < (UINT32)UART_SEND_DELAY) {
-    if ((MmioRead8 (UART_USR_REG) & 0x04) == 0x04) {
-      break;
-    }
-
-    ulLoop++;
-  }
-
-  return;
 }
 
 UINT8

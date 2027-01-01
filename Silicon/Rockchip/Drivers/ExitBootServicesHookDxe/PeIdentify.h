@@ -197,7 +197,7 @@ PeIdHasSection (
       }
     }
 
-    if (Same && (Ended || (Name[8 - 1] != '\0'))) {
+    if (Same) {
       return TRUE;
     }
   }

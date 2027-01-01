@@ -45,7 +45,6 @@
   PrintLib
   SerialPortLib
   TimeBaseLib
-  CruLib
   HobLib
   SdramLib
   OtpLib
@@ -59,6 +58,7 @@
   gEfiSmbiosProtocolGuid
 
 [Pcd]
+  gArmPlatformTokenSpaceGuid.PcdCoreCount
   gArmTokenSpaceGuid.PcdFdBaseAddress
   gArmTokenSpaceGuid.PcdFdSize
   gArmTokenSpaceGuid.PcdSystemMemoryBase

@@ -25,6 +25,7 @@
 [Packages]
   MdePkg/MdePkg.dec
   OvmfPkg/OvmfPkg.dec
+  Silicon/Rockchip/RockchipPkg.dec
 
 [LibraryClasses]
   SerialPortLib
@@ -39,3 +40,4 @@
   gEfiMdePkgTokenSpaceGuid.PcdDebugClearMemoryValue  ## SOMETIMES_CONSUMES
   gEfiMdePkgTokenSpaceGuid.PcdDebugPropertyMask      ## CONSUMES
   gEfiMdePkgTokenSpaceGuid.PcdFixedDebugPrintErrorLevel ## CONSUMES
+  gRockchipTokenSpaceGuid.PcdSerialDebugPrintErrorLevel ## CONSUMES

@@ -27,6 +27,7 @@
 #include <Library/RkAtagsLib.h>
 #include <Library/UefiBootServicesTableLib.h>
 #include <Library/UefiLib.h>
+#include <Library/UefiRuntimeServicesTableLib.h>
 #include <Library/UefiRuntimeLib.h>
 #include <Protocol/DiskHandover.h>
 #include <Protocol/DiskIo.h>
@@ -40,6 +41,7 @@
 #include <Guid/FullResetRequest.h>
 
 #include "RkFvbDxe.h"
+#include "FvbBackup.h"
 
 STATIC RKATAG_BOOTDEV_TYPE  mBootDeviceType;
 
@@ -51,6 +53,11 @@ STATIC FVB_RK_BOOT_DEVICE  mFvbSecondaryRkBootDevices[] = {
 
 STATIC EFI_EVENT         mFvbVirtualAddrChangeEvent;
 STATIC BOOLEAN           mFvbNvFromFit;     // FvbOffset is the FIT's nvdata image
+STATIC BOOLEAN           mDiskStoreKept;    // the medium keeps what is written
+STATIC BOOLEAN           mDiskTorn;         // the last save failed part of the way
+STATIC BOOLEAN           mDiskTornCrcKnown;
+STATIC UINT32            mDiskTornCrc;      // of what that save left on the medium
+STATIC UINT64            mDiskBackupOffset; // of the second copy (FvbBackup.h), 0: no room
 STATIC FVB_DEVICE        *mFvbDevice;
 STATIC CONST FVB_DEVICE  mRkFvbFlashInstanceTemplate = {
   NULL,  // SpiFlashProtocol ... NEED TO BE FILLED
@@ -1804,9 +1811,9 @@ FvbRuntimeStoreCommitted (
 }
 
 /**
-  From here on the boot medium belongs to the OS.  Anything the firmware has
-  not dumped yet (variables an OS loader set at boot time, after the last
-  image load) goes to the runtime store now, and every later write follows.
+  From here on the boot medium belongs to the OS.  Anything the last dump
+  (before this event) did not get there goes to the runtime store now, and
+  every later write follows.
 **/
 STATIC
 VOID
@@ -1926,7 +1933,7 @@ FvbConfigureFlashInstance (
 
   FlashInstance->Media.MediaId   = 0;
   FlashInstance->Media.BlockSize = SIZE_4KB;// FlashInstance->SpiDevice.Info->SectorSize;
-  FlashInstance->Media.LastBlock = FlashInstance->Size /
+  FlashInstance->Media.LastBlock = FlashInstance->FvbSize /
                                    FlashInstance->Media.BlockSize - 1;
 
   //
@@ -2095,6 +2102,44 @@ FvbConfigureFlashInstance (
   return Status;
 }
 
+/**
+  Read the store on the medium into Buffer (FvbSize bytes).
+**/
+STATIC
+EFI_STATUS
+FvbDiskReadNvData (
+  IN  EFI_DEVICE_PATH_PROTOCOL  *Device,
+  IN  UINT32                    MediaId,
+  OUT VOID                      *Buffer
+  )
+{
+  EFI_STATUS            Status;
+  EFI_DISK_IO_PROTOCOL  *DiskIo;
+  EFI_HANDLE            Handle;
+
+  Status = gBS->LocateDevicePath (&gEfiDiskIoProtocolGuid, &Device, &Handle);
+  if (EFI_ERROR (Status)) {
+    return Status;
+  }
+
+  Status = gBS->HandleProtocol (Handle, &gEfiDiskIoProtocolGuid, (VOID **)&DiskIo);
+  if (EFI_ERROR (Status)) {
+    return Status;
+  }
+
+  return DiskIo->ReadDisk (
+                   DiskIo,
+                   MediaId,
+                   GET_DATA_OFFSET (
+                     mFvbDevice->FvbOffset,
+                     mFvbDevice->StartLba,
+                     mFvbDevice->Media.BlockSize
+                     ),
+                   mFvbDevice->FvbSize,
+                   Buffer
+                   );
+}
+
 STATIC
 EFI_STATUS
 FvbDiskDumpNvData (
@@ -2141,6 +2186,425 @@ FvbDiskDumpNvData (
   return Status;
 }
 
+/**
+  Read or write bytes of the medium outside the store.
+**/
+STATIC
+EFI_STATUS
+FvbDiskTransfer (
+  IN     EFI_DEVICE_PATH_PROTOCOL  *Device,
+  IN     UINT32                    MediaId,
+  IN     BOOLEAN                   Write,
+  IN     UINT64                    Offset,
+  IN     UINTN                     Size,
+  IN OUT VOID                      *Buffer
+  )
+{
+  EFI_STATUS            Status;
+  EFI_DISK_IO_PROTOCOL  *DiskIo;
+  EFI_HANDLE            Handle;
+
+  Status = gBS->LocateDevicePath (&gEfiDiskIoProtocolGuid, &Device, &Handle);
+  if (EFI_ERROR (Status)) {
+    return Status;
+  }
+
+  Status = gBS->HandleProtocol (Handle, &gEfiDiskIoProtocolGuid, (VOID **)&DiskIo);
+  if (EFI_ERROR (Status)) {
+    return Status;
+  }
+
+  return Write ? DiskIo->WriteDisk (DiskIo, MediaId, Offset, Size, Buffer)
+               : DiskIo->ReadDisk (DiskIo, MediaId, Offset, Size, Buffer);
+}
+
+STATIC
+UINT32
+FvbBackupCrc (
+  IN VOID   *Data,
+  IN UINTN  Size
+  )
+{
+  return CalculateCrc32 (Data, Size);
+}
+
+/**
+  Say whether the store itself is known to be complete.
+**/
+STATIC
+EFI_STATUS
+FvbDiskBackupMark (
+  IN EFI_DEVICE_PATH_PROTOCOL  *Device,
+  IN UINT32                    MediaId,
+  IN UINT32                    DataCrc,
+  IN BOOLEAN                   Pending
+  )
+{
+  EFI_STATUS         Status;
+  FVB_BACKUP_HEADER  *Header;
+
+  Header = AllocateZeroPool (FVB_BACKUP_DATA_OFFSET);
+  if (Header == NULL) {
+    return EFI_OUT_OF_RESOURCES;
+  }
+
+  FvbBackupSeal (Header, (UINT32)mFvbDevice->FvbSize, DataCrc, Pending, FvbBackupCrc);
+  Status = FvbDiskTransfer (Device, MediaId, TRUE, mDiskBackupOffset, FVB_BACKUP_DATA_OFFSET, Header);
+  FreePool (Header);
+  return Status;
+}
+
+/**
+  Write the second copy, marked as pending. Without one the store is still
+  saved, as before.
+**/
+STATIC
+BOOLEAN
+FvbDiskBackupWrite (
+  IN  EFI_DEVICE_PATH_PROTOCOL  *Device,
+  IN  UINT32                    MediaId,
+  OUT UINT32                    *DataCrc
+  )
+{
+  EFI_STATUS  Status;
+  UINT8       *Buffer;
+
+  if (mDiskBackupOffset == 0) {
+    return FALSE;
+  }
+
+  Buffer = AllocateZeroPool (FVB_BACKUP_DATA_OFFSET + mFvbDevice->FvbSize);
+  if (Buffer == NULL) {
+    return FALSE;
+  }
+
+  CopyMem (Buffer + FVB_BACKUP_DATA_OFFSET, (VOID *)mFvbDevice->RegionBaseAddress, mFvbDevice->FvbSize);
+  *DataCrc = CalculateCrc32 (Buffer + FVB_BACKUP_DATA_OFFSET, mFvbDevice->FvbSize);
+  FvbBackupSeal ((FVB_BACKUP_HEADER *)Buffer, (UINT32)mFvbDevice->FvbSize, *DataCrc, TRUE, FvbBackupCrc);
+  Status = FvbDiskTransfer (
+             Device,
+             MediaId,
+             TRUE,
+             mDiskBackupOffset,
+             FVB_BACKUP_DATA_OFFSET + mFvbDevice->FvbSize,
+             Buffer
+             );
+  FreePool (Buffer);
+  if (EFI_ERROR (Status)) {
+    DEBUG ((DEBUG_WARN, "%a: no second copy of the variable store: %r\n", __func__, Status));
+  }
+
+  return !EFI_ERROR (Status);
+}
+
+/**
+  Where the second copy goes: right behind the store. Not when the medium ends
+  before that, or a partition other than the firmware's own reaches in.
+**/
+STATIC
+VOID
+FvbDiskBackupLocate (
+  IN EFI_DEVICE_PATH_PROTOCOL  *Device,
+  IN EFI_BLOCK_IO_MEDIA        *Media
+  )
+{
+  EFI_STATUS                Status;
+  EFI_HANDLE                *Handles;
+  UINTN                     Count;
+  UINTN                     Index;
+  UINTN                     PrefixSize;
+  UINT64                    Start;
+  UINT64                    End;
+  UINT64                    PartStart;
+  EFI_DEVICE_PATH_PROTOCOL  *Path;
+  HARDDRIVE_DEVICE_PATH     *Part;
+
+  mDiskBackupOffset = 0;
+  Start             = ALIGN_VALUE ((UINT64)mFvbDevice->FvbOffset + mFvbDevice->FvbSize, SIZE_4KB);
+  End               = Start + FVB_BACKUP_DATA_OFFSET + mFvbDevice->FvbSize;
+  if (End > MultU64x32 (Media->LastBlock + 1, Media->BlockSize)) {
+    return;
+  }
+
+  Status = gBS->LocateHandleBuffer (ByProtocol, &gEfiBlockIoProtocolGuid, NULL, &Count, &Handles);
+  if (EFI_ERROR (Status)) {
+    return;
+  }
+
+  PrefixSize = GetDevicePathSize (Device) - END_DEVICE_PATH_LENGTH;
+  for (Index = 0; Index < Count; Index++) {
+    Path = DevicePathFromHandle (Handles[Index]);
+    if (  (Path == NULL)
+       || (GetDevicePathSize (Path) < PrefixSize + sizeof (HARDDRIVE_DEVICE_PATH))
+       || (CompareMem (Path, Device, PrefixSize) != 0))
+    {
+      continue;
+    }
+
+    Part = (HARDDRIVE_DEVICE_PATH *)((UINT8 *)Path + PrefixSize);
+    if (  (DevicePathType (&Part->Header) != MEDIA_DEVICE_PATH)
+       || (DevicePathSubType (&Part->Header) != MEDIA_HARDDRIVE_DP))
+    {
+      continue;
+    }
+
+    //
+    // One that begins before the firmware is the firmware's own.
+    //
+    PartStart = MultU64x32 (ReadUnaligned64 (&Part->PartitionStart), Media->BlockSize);
+    if (  (PartStart > FixedPcdGet64 (PcdFitImageFlashAddress))
+       && (PartStart < End)
+       && (PartStart + MultU64x32 (ReadUnaligned64 (&Part->PartitionSize), Media->BlockSize) > Start))
+    {
+      DEBUG ((DEBUG_WARN, "%a: a partition at 0x%lx leaves no room for a second copy\n", __func__, PartStart));
+      break;
+    }
+  }
+
+  FreePool (Handles);
+  if (Index == Count) {
+    mDiskBackupOffset = Start;
+  }
+}
+
+/**
+  If the last save was cut off, put the second copy in its place and start
+  again: the variables of this start came from what was left.
+**/
+STATIC
+VOID
+FvbDiskBackupCheck (
+  IN EFI_DEVICE_PATH_PROTOCOL  *Device,
+  IN UINT32                    MediaId
+  )
+{
+  EFI_STATUS         Status;
+  UINT8              *Buffer;
+  UINT8              *Copy;
+  UINT8              *Store;
+  UINTN              Size;
+  UINT32             DataCrc;
+  FVB_BACKUP_ACTION  Action;
+
+  if (mDiskBackupOffset == 0) {
+    return;
+  }
+
+  Size   = mFvbDevice->FvbSize;
+  Buffer = AllocatePool (FVB_BACKUP_DATA_OFFSET + 2 * Size);
+  if (Buffer == NULL) {
+    return;
+  }
+
+  Copy  = Buffer + FVB_BACKUP_DATA_OFFSET;
+  Store = Copy + Size;
+
+  //
+  // Most starts end here, with one small read.
+  //
+  Status = FvbDiskTransfer (Device, MediaId, FALSE, mDiskBackupOffset, FVB_BACKUP_DATA_OFFSET, Buffer);
+  if (  EFI_ERROR (Status)
+     || (((FVB_BACKUP_HEADER *)Buffer)->Signature != FVB_BACKUP_SIGNATURE)
+     || (((FVB_BACKUP_HEADER *)Buffer)->Pending == 0)
+     || EFI_ERROR (FvbDiskTransfer (Device, MediaId, FALSE, mDiskBackupOffset + FVB_BACKUP_DATA_OFFSET, Size, Copy))
+     || EFI_ERROR (FvbDiskReadNvData (Device, MediaId, Store)))
+  {
+    goto Exit;
+  }
+
+  Action = FvbBackupDecide ((FVB_BACKUP_HEADER *)Buffer, (UINT32)Size, Copy, Store, FvbBackupCrc);
+  if (Action == FvbBackupIgnore) {
+    goto Exit;
+  }
+
+  DataCrc = ((FVB_BACKUP_HEADER *)Buffer)->DataCrc;
+  if (Action == FvbBackupRestore) {
+    if (EFI_ERROR (FvbValidateFvHeaderAt (mFvbDevice, (UINTN)Copy))) {
+      goto Exit;
+    }
+
+    DEBUG ((DEBUG_WARN, "%a: the last save was cut off, its second copy takes its place\n", __func__));
+    Status = FvbDiskTransfer (
+               Device,
+               MediaId,
+               TRUE,
+               GET_DATA_OFFSET (mFvbDevice->FvbOffset, mFvbDevice->StartLba, mFvbDevice->Media.BlockSize),
+               Size,
+               Copy
+               );
+    if (  EFI_ERROR (Status)
+       || EFI_ERROR (FvbDiskReadNvData (Device, MediaId, Store))
+       || (CalculateCrc32 (Store, Size) != DataCrc))
+    {
+      DEBUG ((DEBUG_ERROR, "%a: that failed: %r\n", __func__, Status));
+      goto Exit;
+    }
+  }
+
+  FvbDiskBackupMark (Device, MediaId, DataCrc, FALSE);
+  if (Action == FvbBackupRestore) {
+    gRT->ResetSystem (EfiResetCold, EFI_SUCCESS, 0, NULL);
+  }
+
+Exit:
+  FreePool (Buffer);
+}
+
+/**
+  TRUE if the boot medium now holds a different store than the one this boot
+  loaded or last saved: the card was changed while the firmware ran.
+
+  The off-mode charge screen makes that easy: it can run for hours with the
+  settings of the card that started it.  Those settings must not be used for
+  the other card's OS, nor be written over its own.
+
+  A medium that cannot be read, or that did not keep a dump (see
+  mDiskStoreKept), says nothing: FALSE.  What a failed save left there is no
+  other card's store either, or no later save could repair it.
+**/
+STATIC
+BOOLEAN
+FvbDiskStoreChanged (
+  VOID
+  )
+{
+  EFI_STATUS  Status;
+  VOID        *Buffer;
+  UINT32      Crc;
+
+  if ((mFvbDevice->DiskDevice == NULL) || !mDiskStoreKept) {
+    return FALSE;
+  }
+
+  Buffer = AllocatePool (mFvbDevice->FvbSize);
+  if (Buffer == NULL) {
+    return FALSE;
+  }
+
+  Status = FvbDiskReadNvData (mFvbDevice->DiskDevice, mFvbDevice->DiskMediaId, Buffer);
+  Crc    = EFI_ERROR (Status) ? 0 : CalculateCrc32 (Buffer, mFvbDevice->FvbSize);
+  FreePool (Buffer);
+  if (EFI_ERROR (Status) || (Crc == mFvbDevice->DiskCrc)) {
+    return FALSE;
+  }
+
+  if (mDiskTorn) {
+    if (!mDiskTornCrcKnown) {
+      mDiskTornCrc      = Crc;
+      mDiskTornCrcKnown = TRUE;
+    }
+
+    return (BOOLEAN)(Crc != mDiskTornCrc);
+  }
+
+  return TRUE;
+}
+
+/**
+  Write the store to the medium, a second time if the first one fails, and see
+  whether the medium keeps it.
+**/
+STATIC
+EFI_STATUS
+FvbDiskSave (
+  IN EFI_DEVICE_PATH_PROTOCOL  *Device,
+  IN UINT32                    MediaId
+  )
+{
+  EFI_STATUS  Status;
+  VOID        *Buffer;
+  BOOLEAN     BackedUp;
+  UINT32      BackupCrc;
+
+  //
+  // Before the write: a variable changed while it runs asks for the next one.
+  //
+  mFvbDevice->DiskDataInvalidated = FALSE;
+  BackedUp                        = FvbDiskBackupWrite (Device, MediaId, &BackupCrc);
+  Status                          = FvbDiskDumpNvData (Device, MediaId);
+  if (EFI_ERROR (Status) && (Status != EFI_MEDIA_CHANGED) && (Status != EFI_NO_MEDIA)) {
+    DEBUG ((DEBUG_WARN, "%a: %r, once more\n", __func__, Status));
+    Status = FvbDiskDumpNvData (Device, MediaId);
+  }
+
+  if (EFI_ERROR (Status)) {
+    mFvbDevice->DiskDataInvalidated = TRUE;
+    if ((Status == EFI_MEDIA_CHANGED) || (Status == EFI_NO_MEDIA)) {
+      return Status;
+    }
+
+    mDiskTorn         = TRUE;
+    mDiskTornCrcKnown = FALSE;
+  } else {
+    mDiskTorn = FALSE;
+    FvbRuntimeStoreCommitted (mFvbDevice);
+    if (BackedUp) {
+      FvbDiskBackupMark (Device, MediaId, BackupCrc, FALSE);
+    }
+  }
+
+  //
+  // Trust FvbDiskStoreChanged() only on a medium that gives back what was
+  // just written.  One that does not would look changed at every start.
+  // The store is loaded from the medium only with an nvdata image.
+  //
+  if (!mFvbNvFromFit) {
+    return Status;
+  }
+
+  Buffer = AllocatePool (mFvbDevice->FvbSize);
+  if ((Buffer != NULL) && !EFI_ERROR (FvbDiskReadNvData (Device, MediaId, Buffer))) {
+    if (mDiskTorn) {
+      mDiskTornCrc      = CalculateCrc32 (Buffer, mFvbDevice->FvbSize);
+      mDiskTornCrcKnown = TRUE;
+    } else {
+      mDiskStoreKept = (BOOLEAN)(CalculateCrc32 (Buffer, mFvbDevice->FvbSize) == mFvbDevice->DiskCrc);
+    }
+  } else if (!mDiskTorn) {
+    mDiskStoreKept = FALSE;
+  }
+
+  if (Buffer != NULL) {
+    FreePool (Buffer);
+  }
+
+  if (!mDiskTorn && !mDiskStoreKept) {
+    DEBUG ((DEBUG_WARN, "%a: the store does not read back as written\n", __func__));
+  }
+
+  return Status;
+}
+
+/**
+  Whether the medium already has the store as it is in memory.
+**/
+STATIC
+BOOLEAN
+FvbDiskIsCurrent (
+  IN EFI_DEVICE_PATH_PROTOCOL  *Device,
+  IN UINT32                    MediaId
+  )
+{
+  VOID     *Buffer;
+  BOOLEAN  Current;
+
+  Buffer = AllocatePool (mFvbDevice->FvbSize);
+  if (Buffer == NULL) {
+    return FALSE;
+  }
+
+  Current = (BOOLEAN)(  !EFI_ERROR (FvbDiskReadNvData (Device, MediaId, Buffer))
+                     && (CompareMem (Buffer, (VOID *)mFvbDevice->RegionBaseAddress, mFvbDevice->FvbSize) == 0));
+  FreePool (Buffer);
+  return Current;
+}
+
+STATIC
+VOID
+FvbFindBootDiskDevice (
+  VOID
+  );
+
 STATIC
 VOID
 FvbDiskNvDumpHandler (
@@ -2167,12 +2631,17 @@ FvbDiskNvDumpHandler (
     return;
   }
 
+  if (FvbDiskStoreChanged ()) {
+    DEBUG ((DEBUG_WARN, "%a: the boot medium was changed, its variable store is left alone\n", __func__));
+    return;
+  }
+
   if (mFvbDevice->DiskHandedOver) {
     DEBUG ((DEBUG_INFO, "%a: a PC owns the disk, variables of this boot are not saved\n", __FUNCTION__));
     return;
   }
 
-  Status = FvbDiskDumpNvData (mFvbDevice->DiskDevice, mFvbDevice->DiskMediaId);
+  Status = FvbDiskSave (mFvbDevice->DiskDevice, mFvbDevice->DiskMediaId);
   if (EFI_ERROR (Status)) {
     CHAR16  *DevicePathText = ConvertDevicePathToText (mFvbDevice->DiskDevice, FALSE, FALSE);
     DEBUG ((
@@ -2205,9 +2674,6 @@ FvbDiskNvDumpHandler (
   }
 
   DEBUG ((DEBUG_INFO, "NV data dumped!\n"));
-
-  mFvbDevice->DiskDataInvalidated = FALSE;
-  FvbRuntimeStoreCommitted (mFvbDevice);
 }
 
 STATIC
@@ -2265,6 +2731,24 @@ FvbReadyToBootEventHandler (
   EFI_STATUS  Status;
   EFI_EVENT   ImageInstallEvent;
   VOID        *ImageRegistration;
+
+  //
+  // The disk may not have been there, or not have taken the store, at the end
+  // of DXE: look again.
+  //
+  if ((mFvbDevice->DiskDevice == NULL) && !mFvbDevice->IsSpiFlashAvailable) {
+    FvbFindBootDiskDevice ();
+  }
+
+  //
+  // Another card than the one that started the firmware: start over with that
+  // card's own firmware and settings, before its OS sees this one's.  The
+  // reset is no charger start, so the charge screen does not come back.
+  //
+  if (FvbDiskStoreChanged ()) {
+    DEBUG ((DEBUG_WARN, "%a: the boot medium was changed, restarting from it\n", __func__));
+    gRT->ResetSystem (EfiResetCold, EFI_SUCCESS, 0, NULL);
+  }
 
   Status = gBS->CreateEvent (
                   EVT_NOTIFY_SIGNAL,
@@ -2545,7 +3029,23 @@ FvbProcessBootDiskDeviceHandle (
       ));
   }
 
-  Status = FvbDiskDumpNvData (Device, BlkIo->Media->MediaId);
+  if (mFvbNvFromFit) {
+    FvbDiskBackupLocate (Device, BlkIo->Media);
+    FvbDiskBackupCheck (Device, BlkIo->Media->MediaId);
+  }
+
+  //
+  // Nothing to write at most starts: the store in memory came from here.
+  //
+  if (mFvbNvFromFit && FvbDiskIsCurrent (Device, BlkIo->Media->MediaId)) {
+    mFvbDevice->DiskDataInvalidated = FALSE;
+    mDiskStoreKept                  = TRUE;
+    FvbRuntimeStoreCommitted (mFvbDevice);
+    Status = EFI_SUCCESS;
+  } else {
+    Status = FvbDiskSave (Device, BlkIo->Media->MediaId);
+  }
+
   if (EFI_ERROR (Status)) {
     //
     // Not fatal.  Failing to seed the NV store on the boot medium costs
@@ -2574,8 +3074,6 @@ FvbProcessBootDiskDeviceHandle (
   }
 
   DEBUG ((DEBUG_INFO, "%a: [%s] Found boot disk for NV storage!\n", __FUNCTION__, DevicePathText));
-
-  FvbRuntimeStoreCommitted (mFvbDevice);
 
   mFvbDevice->DiskDevice  = Device;
   mFvbDevice->DiskMediaId = BlkIo->Media->MediaId;
@@ -2818,6 +3316,7 @@ FvbInstallDiskNvDumpEventHandlers (
   EFI_STATUS                       Status;
   EFI_RESET_NOTIFICATION_PROTOCOL  *ResetNotify;
   EFI_EVENT                        ReadyToBootEvent;
+  EFI_EVENT                        BeforeExitEvent;
 
   Status = gBS->LocateProtocol (
                   &gEfiResetNotificationProtocolGuid,
@@ -2840,6 +3339,20 @@ FvbInstallDiskNvDumpEventHandlers (
                   NULL,
                   &gEfiEventReadyToBootGuid,
                   &ReadyToBootEvent
+                  );
+  ASSERT_EFI_ERROR (Status);
+
+  //
+  // What an OS loader set since the last image load.  A changed memory map is
+  // fine here: ExitBootServices() then asks the loader for a second call.
+  //
+  Status = gBS->CreateEventEx (
+                  EVT_NOTIFY_SIGNAL,
+                  TPL_CALLBACK,
+                  FvbDiskNvDumpEventHandler,
+                  NULL,
+                  &gEfiEventBeforeExitBootServicesGuid,
+                  &BeforeExitEvent
                   );
   ASSERT_EFI_ERROR (Status);
 }

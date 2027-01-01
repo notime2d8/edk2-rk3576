@@ -135,7 +135,10 @@ DebugPrintMarker (
   //
   // Send the print string to a Serial Port
   //
-  SerialPortWrite ((UINT8 *)Buffer, AsciiStrLen (Buffer));
+  if ((ErrorLevel & FixedPcdGet32 (PcdSerialDebugPrintErrorLevel)) != 0) {
+    SerialPortWrite ((UINT8 *)Buffer, AsciiStrLen (Buffer));
+  }
+
   MemDebugLogWrite (Buffer, AsciiStrLen (Buffer));
 }
 

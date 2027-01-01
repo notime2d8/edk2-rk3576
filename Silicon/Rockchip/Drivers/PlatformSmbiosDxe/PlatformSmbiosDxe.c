@@ -51,7 +51,6 @@
 #include <Library/UefiBootServicesTableLib.h>
 #include <Library/UefiRuntimeServicesTableLib.h>
 #include <Library/PrintLib.h>
-#include <Library/CruLib.h>
 #include <Library/DxeServicesTableLib.h>
 #include <Library/HobLib.h>
 #include <Library/PrintLib.h>
@@ -982,10 +981,7 @@ ProcessorGetRate (
   UINT64               Rate;
   UINT32               ClockId = 0;
 
-  // If we can't query SCMI, fallback to reading from CRU registers
-  // Rate = CruGetCoreClockRate ();
-
-  Rate = 1200;
+  Rate = 1200;    // without SCMI
 
   Status = gBS->LocateProtocol (
                   &ClockProtocolGuid,
@@ -1203,7 +1199,7 @@ PlatformSmbiosDriverEntryPoint (
 
   CacheInfoUpdateSmbiosType7 (); // Add Type 7 first to get Cache handle for use in Type 4
 
-  ProcessorInfoUpdateSmbiosType4 (4);   // One example for creating and updating
+  ProcessorInfoUpdateSmbiosType4 (FixedPcdGet32 (PcdCoreCount));
 
   SysSlotInfoUpdateSmbiosType9 ();
 
