@@ -148,10 +148,11 @@ SetupConfigTableVariables (
   }
 
   //
-  // AcpiCpuIdleStates: which _LPI SSDT is installed, CpuIdle.asl (1, WFI
-  // and core power-down) or CpuIdleWfi.asl (0, WFI only).
-  // Every board that builds ACPI tables carries it, so there is no
-  // "supported" variable.
+  // AcpiCpuIdleStates: which _LPI SSDT is installed, CpuIdleWfi.asl (0, WFI
+  // only) or CpuIdle.asl (1, WFI and core power-down, with the CSRT
+  // always-on timer; 2, the same with the GTDT Always-On diagnostic
+  // instead of the CSRT).  Every board that builds ACPI tables carries it,
+  // so there is no "supported" variable.
   //
   Size   = sizeof (UINT8);
   Status = gRT->GetVariable (
@@ -161,7 +162,7 @@ SetupConfigTableVariables (
                   &Size,
                   &Var8
                   );
-  if (EFI_ERROR (Status)) {
+  if (EFI_ERROR (Status) || (Var8 > 2)) {
     Status = PcdSet8S (PcdAcpiCpuIdleStates, FixedPcdGet8 (PcdAcpiCpuIdleStatesDefault));
     SETTING_STORED (Status);
   }
@@ -183,7 +184,24 @@ SetupConfigTableVariables (
   }
 
   //
-  // AcpiNpu: whether the NPU is powered and its SSDT installed.  The option
+  // AcpiS0LowPowerIdle: FADT LOW_POWER_S0_IDLE_CAPABLE (Modern Standby).
+  //
+  Size   = sizeof (UINT8);
+  Status = gRT->GetVariable (
+                  L"AcpiS0LowPowerIdle",
+                  &gRK3576DxeFormSetGuid,
+                  NULL,
+                  &Size,
+                  &Var8
+                  );
+  if (EFI_ERROR (Status) || (Var8 > 1)) {
+    Status = PcdSet8S (PcdAcpiS0LowPowerIdle, FixedPcdGet8 (PcdAcpiS0LowPowerIdleDefault));
+    SETTING_STORED (Status);
+  }
+
+  //
+  // NpuPower (AcpiNpu until December 2026, stored as 1 by boards that
+  // fixed it on): whether the NPU is powered and its SSDT installed.  The option
   // is only shown on a board that can set the NPU rail (AcpiNpuSupported:
   // the board names its RK806's I2C bus, see Npu.c).
   //
@@ -199,7 +217,7 @@ SetupConfigTableVariables (
 
   Size   = sizeof (UINT8);
   Status = gRT->GetVariable (
-                  L"AcpiNpu",
+                  L"NpuPower",
                   &gRK3576DxeFormSetGuid,
                   NULL,
                   &Size,
@@ -279,6 +297,34 @@ SetupConfigTableVariables (
                   );
   if (EFI_ERROR (Status)) {
     Status = PcdSet8S (PcdUsbcDp, FixedPcdGet8 (PcdUsbcDpDefault));
+    SETTING_STORED (Status);
+  }
+
+  //
+  // UsbcSsFlip: the USBDP PHY brought up again under the OS for a device
+  // plugged in the other way up (the board's runtime USB-C service).
+  // Shown only on a board that does it (UsbcSsFlipSupported).
+  //
+  Var8   = FixedPcdGetBool (PcdUsbcSsFlipSupported) ? 1 : 0;
+  Status = gRT->SetVariable (
+                  L"UsbcSsFlipSupported",
+                  &gRK3576DxeFormSetGuid,
+                  EFI_VARIABLE_BOOTSERVICE_ACCESS,
+                  sizeof (Var8),
+                  &Var8
+                  );
+  SETTING_STORED (Status);
+
+  Size   = sizeof (UINT8);
+  Status = gRT->GetVariable (
+                  L"UsbcSsFlip",
+                  &gRK3576DxeFormSetGuid,
+                  NULL,
+                  &Size,
+                  &Var8
+                  );
+  if (EFI_ERROR (Status)) {
+    Status = PcdSet8S (PcdUsbcSsFlip, FixedPcdGet8 (PcdUsbcSsFlipDefault));
     SETTING_STORED (Status);
   }
 
@@ -412,6 +458,60 @@ SetupConfigTableVariables (
   }
 
   //
+  // ChargeScreen: the off-mode charge screen after a charger started the
+  // board.  Shown only on a board that has one (ChargeScreenSupported).
+  //
+  Var8   = FixedPcdGetBool (PcdChargeScreenSupported) ? 1 : 0;
+  Status = gRT->SetVariable (
+                  L"ChargeScreenSupported",
+                  &gRK3576DxeFormSetGuid,
+                  EFI_VARIABLE_BOOTSERVICE_ACCESS,
+                  sizeof (Var8),
+                  &Var8
+                  );
+  SETTING_STORED (Status);
+
+  Size   = sizeof (UINT8);
+  Status = gRT->GetVariable (
+                  L"ChargeScreen",
+                  &gRK3576DxeFormSetGuid,
+                  NULL,
+                  &Size,
+                  &Var8
+                  );
+  if (EFI_ERROR (Status)) {
+    Status = PcdSet8S (PcdChargeScreen, FixedPcdGet8 (PcdChargeScreenDefault));
+    SETTING_STORED (Status);
+  }
+
+  //
+  // SdUhs: UHS-I for the SD card in ACPI mode.  Shown only on a board whose
+  // SD pad supply the OS driver can set (SdUhsSupported).
+  //
+  Var8   = FixedPcdGetBool (PcdSdUhsSupported) ? 1 : 0;
+  Status = gRT->SetVariable (
+                  L"SdUhsSupported",
+                  &gRK3576DxeFormSetGuid,
+                  EFI_VARIABLE_BOOTSERVICE_ACCESS,
+                  sizeof (Var8),
+                  &Var8
+                  );
+  SETTING_STORED (Status);
+
+  Size   = sizeof (UINT8);
+  Status = gRT->GetVariable (
+                  L"SdUhs",
+                  &gRK3576DxeFormSetGuid,
+                  NULL,
+                  &Size,
+                  &Var8
+                  );
+  if (EFI_ERROR (Status)) {
+    Status = PcdSet8S (PcdSdUhs, FixedPcdGet8 (PcdSdUhsDefault));
+    SETTING_STORED (Status);
+  }
+
+  //
   // AcpiSaradc: the SARADC and the board's keys on it for the OS.  Shown
   // only on a board whose AcpiTables carry a SARADC SSDT
   // (AcpiSaradcSupported).
@@ -524,6 +624,59 @@ SetupConfigTableVariables (
   }
 
   //
+  // Options this board fixes on (PcdSetupFixedOn): store 1 whatever the
+  // variable store held, and take the option off the form.  The form's
+  // "...Supported" variables only decide what is shown; the drivers go by
+  // the board's own PCDs.
+  //
+  {
+    STATIC CHAR16  *HideVar[] = {
+      L"AcpiNpuSupported",    L"AcpiVdecShown",       L"UsbcDpSupported", L"UsbcSsFlipSupported",
+      L"AcpiPwrKeySupported", L"SdUhsSupported",      L"AcpiSaradcSupported"
+    };
+    UINT32               FixedOn = FixedPcdGet32 (PcdSetupFixedOn);
+    UINTN                Bit;
+
+    Var8   = ((FixedOn & BIT1) != 0) ? 0 : 1;
+    Status = gRT->SetVariable (
+                    L"AcpiVdecShown",
+                    &gRK3576DxeFormSetGuid,
+                    EFI_VARIABLE_BOOTSERVICE_ACCESS,
+                    sizeof (Var8),
+                    &Var8
+                    );
+    SETTING_STORED (Status);
+
+    for (Bit = 0; Bit < ARRAY_SIZE (HideVar); Bit++) {
+      if ((FixedOn & (1U << Bit)) == 0) {
+        continue;
+      }
+
+      switch (Bit) {
+        case 0: Status = PcdSet8S (PcdAcpiNpu, 1);     break;
+        case 1: Status = PcdSet8S (PcdAcpiVdec, 1);    break;
+        case 2: Status = PcdSet8S (PcdUsbcDp, 1);      break;
+        case 3: Status = PcdSet8S (PcdUsbcSsFlip, 1);  break;
+        case 4: Status = PcdSet8S (PcdAcpiPwrKey, 1);  break;
+        case 5: Status = PcdSet8S (PcdSdUhs, 1);       break;
+        default: Status = PcdSet8S (PcdAcpiSaradc, 1); break;
+      }
+
+      SETTING_STORED (Status);
+
+      Var8   = 0;
+      Status = gRT->SetVariable (
+                      HideVar[Bit],
+                      &gRK3576DxeFormSetGuid,
+                      EFI_VARIABLE_BOOTSERVICE_ACCESS,
+                      sizeof (Var8),
+                      &Var8
+                      );
+      SETTING_STORED (Status);
+    }
+  }
+
+  //
   // Publish which FDT compat modes are actually supported (have an embedded DTB).
   // The HII form grays out the selector when only one mode is available.
   //
@@ -630,6 +783,8 @@ SetupConfigTableVariables (
                   &FdtOverridePath
                   );
   if (EFI_ERROR (Status) || (FdtOverridePath.Path[0] == L' ')) {
+    // GetVariable sets Size to a larger stored variable's
+    Size = sizeof (FDT_OVERRIDE_PATH_VARSTORE_DATA);
     if (FixedPcdGetSize (PcdFdtOverrideBasePathDefault) <= Size) {
       Status = PcdSetPtrS (PcdFdtOverrideBasePath, &Size, FixedPcdGetPtr (PcdFdtOverrideBasePathDefault));
     } else {
@@ -653,6 +808,8 @@ SetupConfigTableVariables (
                   &FdtOverridePath
                   );
   if (EFI_ERROR (Status) || (FdtOverridePath.Path[0] == L' ')) {
+    // GetVariable sets Size to a larger stored variable's
+    Size = sizeof (FDT_OVERRIDE_PATH_VARSTORE_DATA);
     if (FixedPcdGetSize (PcdFdtOverrideOverlayPathDefault) <= Size) {
       Status = PcdSetPtrS (PcdFdtOverrideOverlayPath, &Size, FixedPcdGetPtr (PcdFdtOverrideOverlayPathDefault));
     } else {

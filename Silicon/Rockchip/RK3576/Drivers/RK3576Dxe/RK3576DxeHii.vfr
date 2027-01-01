@@ -94,6 +94,11 @@ formset
 
     efivarstore UINT8,
       attribute = EFI_VARIABLE_BOOTSERVICE_ACCESS | EFI_VARIABLE_RUNTIME_ACCESS | EFI_VARIABLE_NON_VOLATILE,
+      name  = DisplayScale,
+      guid  = RK3576DXE_FORMSET_GUID;
+
+    efivarstore UINT8,
+      attribute = EFI_VARIABLE_BOOTSERVICE_ACCESS | EFI_VARIABLE_RUNTIME_ACCESS | EFI_VARIABLE_NON_VOLATILE,
       name  = HdmiSignalingMode,
       guid  = RK3576DXE_FORMSET_GUID;
 
@@ -183,12 +188,17 @@ formset
 
     efivarstore UINT8,
       attribute = EFI_VARIABLE_BOOTSERVICE_ACCESS | EFI_VARIABLE_RUNTIME_ACCESS | EFI_VARIABLE_NON_VOLATILE,
+      name  = AcpiS0LowPowerIdle,
+      guid  = RK3576DXE_FORMSET_GUID;
+
+    efivarstore UINT8,
+      attribute = EFI_VARIABLE_BOOTSERVICE_ACCESS | EFI_VARIABLE_RUNTIME_ACCESS | EFI_VARIABLE_NON_VOLATILE,
       name  = AcpiGpu,
       guid  = RK3576DXE_FORMSET_GUID;
 
     efivarstore UINT8,
       attribute = EFI_VARIABLE_BOOTSERVICE_ACCESS | EFI_VARIABLE_RUNTIME_ACCESS | EFI_VARIABLE_NON_VOLATILE,
-      name  = AcpiNpu,
+      name  = NpuPower,
       guid  = RK3576DXE_FORMSET_GUID;
 
     efivarstore UINT8,
@@ -199,6 +209,11 @@ formset
     efivarstore UINT8,
       attribute = EFI_VARIABLE_BOOTSERVICE_ACCESS | EFI_VARIABLE_RUNTIME_ACCESS | EFI_VARIABLE_NON_VOLATILE,
       name  = AcpiVdec,
+      guid  = RK3576DXE_FORMSET_GUID;
+
+    efivarstore UINT8,
+      attribute = EFI_VARIABLE_BOOTSERVICE_ACCESS,
+      name  = AcpiVdecShown,
       guid  = RK3576DXE_FORMSET_GUID;
 
     efivarstore UINT8,
@@ -219,6 +234,16 @@ formset
     efivarstore UINT8,
       attribute = EFI_VARIABLE_BOOTSERVICE_ACCESS,
       name  = UsbcDpSupported,
+      guid  = RK3576DXE_FORMSET_GUID;
+
+    efivarstore UINT8,
+      attribute = EFI_VARIABLE_BOOTSERVICE_ACCESS | EFI_VARIABLE_RUNTIME_ACCESS | EFI_VARIABLE_NON_VOLATILE,
+      name  = UsbcSsFlip,
+      guid  = RK3576DXE_FORMSET_GUID;
+
+    efivarstore UINT8,
+      attribute = EFI_VARIABLE_BOOTSERVICE_ACCESS,
+      name  = UsbcSsFlipSupported,
       guid  = RK3576DXE_FORMSET_GUID;
 
     efivarstore UINT8,
@@ -264,6 +289,26 @@ formset
     efivarstore UINT8,
       attribute = EFI_VARIABLE_BOOTSERVICE_ACCESS,
       name  = AcpiLedsSupported,
+      guid  = RK3576DXE_FORMSET_GUID;
+
+    efivarstore UINT8,
+      attribute = EFI_VARIABLE_BOOTSERVICE_ACCESS | EFI_VARIABLE_RUNTIME_ACCESS | EFI_VARIABLE_NON_VOLATILE,
+      name  = ChargeScreen,
+      guid  = RK3576DXE_FORMSET_GUID;
+
+    efivarstore UINT8,
+      attribute = EFI_VARIABLE_BOOTSERVICE_ACCESS,
+      name  = ChargeScreenSupported,
+      guid  = RK3576DXE_FORMSET_GUID;
+
+    efivarstore UINT8,
+      attribute = EFI_VARIABLE_BOOTSERVICE_ACCESS | EFI_VARIABLE_RUNTIME_ACCESS | EFI_VARIABLE_NON_VOLATILE,
+      name  = SdUhs,
+      guid  = RK3576DXE_FORMSET_GUID;
+
+    efivarstore UINT8,
+      attribute = EFI_VARIABLE_BOOTSERVICE_ACCESS,
+      name  = SdUhsSupported,
       guid  = RK3576DXE_FORMSET_GUID;
 
     efivarstore UINT8,
@@ -397,9 +442,11 @@ formset
         help   = STRING_TOKEN(STR_DISPLAY_FORM_HELP);
     endif;
 
+#if (FixedPcdGet32 (PcdSetupLeftOut) & 0x10) == 0
       goto 0x1002,
         prompt = STRING_TOKEN(STR_COMBO_PHY_FORM_TITLE),
         help   = STRING_TOKEN(STR_COMBO_PHY_FORM_HELP);
+#endif
 
       goto 0x1005,
         prompt = STRING_TOKEN(STR_CONFIG_TABLE_FORM_TITLE),
@@ -415,10 +462,18 @@ formset
 
         oneof varid = CpuMaxFreq,
           prompt      = STRING_TOKEN(STR_CPU_MAX_FREQ_PROMPT),
+#if FixedPcdGet64 (PcdCPUBClusterClockHz) == 1800000000
+          help        = STRING_TOKEN(STR_CPU_MAX_FREQ_1800_HELP),
+#else
           help        = STRING_TOKEN(STR_CPU_MAX_FREQ_HELP),
+#endif
           flags       = NUMERIC_SIZE_1 | INTERACTIVE | RESET_REQUIRED,
           default     = FixedPcdGet8 (PcdCpuMaxFreqDefault),
+#if FixedPcdGet64 (PcdCPUBClusterClockHz) == 1800000000
+          option text = STRING_TOKEN(STR_CPU_MAX_FREQ_1800),    value = CPU_MAX_FREQ_DEFAULT, flags = 0;
+#else
           option text = STRING_TOKEN(STR_CPU_MAX_FREQ_DEFAULT), value = CPU_MAX_FREQ_DEFAULT, flags = 0;
+#endif
           option text = STRING_TOKEN(STR_CPU_MAX_FREQ_MAX),     value = CPU_MAX_FREQ_MAX,     flags = 0;
         endoneof;
       endif;
@@ -473,6 +528,7 @@ formset
         prompt   = STRING_TOKEN(STR_BOOT_SETTINGS_GOTO),
         help     = STRING_TOKEN(STR_BOOT_SETTINGS_GOTO_HELP);
 
+#if (FixedPcdGet32 (PcdSetupLeftOut) & 4) == 0
       //
       // NetworkTimeSyncDxe.  Read at the next boot, so no reset flag.
       //
@@ -487,7 +543,9 @@ formset
         option text = STRING_TOKEN(STR_DISABLED), value = 0, flags = 0;
         option text = STRING_TOKEN(STR_ENABLED),  value = 1, flags = 0;
       endoneof;
+#endif
 
+#if (FixedPcdGet32 (PcdSetupLeftOut) & 8) == 0
       //
       // RkFvbDxe (RkFvbRt.c) reads it at EndOfDxe.  Off by default: it has
       // the firmware drive the eMMC from the ResetSystem() an OS makes.
@@ -503,6 +561,7 @@ formset
         option text = STRING_TOKEN(STR_DISABLED), value = 0, flags = 0;
         option text = STRING_TOKEN(STR_ENABLED),  value = 1, flags = 0;
       endoneof;
+#endif
 
     endform;
 
@@ -567,11 +626,21 @@ formset
             flags       = NUMERIC_SIZE_1 | INTERACTIVE | RESET_REQUIRED,
             default     = FixedPcdGet8 (PcdAcpiCpuIdleStatesDefault),
             option text = STRING_TOKEN(STR_DISABLED), value = 0, flags = 0;
+            option text = STRING_TOKEN(STR_ACPI_CPU_IDLE_STATES_PWRDN),      value = 1, flags = 0;
+            option text = STRING_TOKEN(STR_ACPI_CPU_IDLE_STATES_DIAG_GTDT),  value = 2, flags = 0;
+          endoneof;
+
+          oneof varid = AcpiS0LowPowerIdle,
+            prompt      = STRING_TOKEN(STR_ACPI_S0_LOW_POWER_IDLE_PROMPT),
+            help        = STRING_TOKEN(STR_ACPI_S0_LOW_POWER_IDLE_HELP),
+            flags       = NUMERIC_SIZE_1 | INTERACTIVE | RESET_REQUIRED,
+            default     = FixedPcdGet8 (PcdAcpiS0LowPowerIdleDefault),
+            option text = STRING_TOKEN(STR_DISABLED), value = 0, flags = 0;
             option text = STRING_TOKEN(STR_ENABLED),  value = 1, flags = 0;
           endoneof;
 
           suppressif ideqval AcpiNpuSupported == 0;
-            oneof varid = AcpiNpu,
+            oneof varid = NpuPower,
               prompt      = STRING_TOKEN(STR_ACPI_NPU_PROMPT),
               help        = STRING_TOKEN(STR_ACPI_NPU_HELP),
               flags       = NUMERIC_SIZE_1 | INTERACTIVE | RESET_REQUIRED,
@@ -581,20 +650,32 @@ formset
             endoneof;
           endif;
 
-          oneof varid = AcpiVdec,
-            prompt      = STRING_TOKEN(STR_ACPI_VDEC_PROMPT),
-            help        = STRING_TOKEN(STR_ACPI_VDEC_HELP),
-            flags       = NUMERIC_SIZE_1 | INTERACTIVE | RESET_REQUIRED,
-            default     = FixedPcdGet8 (PcdAcpiVdecDefault),
-            option text = STRING_TOKEN(STR_DISABLED), value = 0, flags = 0;
-            option text = STRING_TOKEN(STR_ENABLED),  value = 1, flags = 0;
-          endoneof;
+          suppressif ideqval AcpiVdecShown == 0;
+            oneof varid = AcpiVdec,
+              prompt      = STRING_TOKEN(STR_ACPI_VDEC_PROMPT),
+              help        = STRING_TOKEN(STR_ACPI_VDEC_HELP),
+              flags       = NUMERIC_SIZE_1 | INTERACTIVE | RESET_REQUIRED,
+              default     = FixedPcdGet8 (PcdAcpiVdecDefault),
+              option text = STRING_TOKEN(STR_DISABLED), value = 0, flags = 0;
+              option text = STRING_TOKEN(STR_ENABLED),  value = 1, flags = 0;
+            endoneof;
+          endif;
           suppressif ideqval UsbcDpSupported == 0;
             oneof varid = UsbcDp,
               prompt      = STRING_TOKEN(STR_USBC_DP_PROMPT),
               help        = STRING_TOKEN(STR_USBC_DP_HELP),
               flags       = NUMERIC_SIZE_1 | INTERACTIVE | RESET_REQUIRED,
               default     = FixedPcdGet8 (PcdUsbcDpDefault),
+              option text = STRING_TOKEN(STR_DISABLED), value = 0, flags = 0;
+              option text = STRING_TOKEN(STR_ENABLED),  value = 1, flags = 0;
+            endoneof;
+          endif;
+          suppressif ideqval UsbcSsFlipSupported == 0;
+            oneof varid = UsbcSsFlip,
+              prompt      = STRING_TOKEN(STR_USBC_SS_FLIP_PROMPT),
+              help        = STRING_TOKEN(STR_USBC_SS_FLIP_HELP),
+              flags       = NUMERIC_SIZE_1 | INTERACTIVE | RESET_REQUIRED,
+              default     = FixedPcdGet8 (PcdUsbcSsFlipDefault),
               option text = STRING_TOKEN(STR_DISABLED), value = 0, flags = 0;
               option text = STRING_TOKEN(STR_ENABLED),  value = 1, flags = 0;
             endoneof;
@@ -635,6 +716,7 @@ formset
             option text = STRING_TOKEN(STR_DISABLED), value = 0, flags = 0;
             option text = STRING_TOKEN(STR_ENABLED),  value = 1, flags = 0;
           endoneof;
+#if (FixedPcdGet32 (PcdSetupLeftOut) & 1) == 0
           oneof varid = HwWatchdog,
             prompt      = STRING_TOKEN(STR_HW_WATCHDOG_PROMPT),
             help        = STRING_TOKEN(STR_HW_WATCHDOG_HELP),
@@ -643,6 +725,7 @@ formset
             option text = STRING_TOKEN(STR_DISABLED), value = 0, flags = 0;
             option text = STRING_TOKEN(STR_ENABLED),  value = 1, flags = 0;
           endoneof;
+#endif
           suppressif ideqval AcpiPwrKeySupported == 0;
             oneof varid = AcpiPwrKey,
               prompt      = STRING_TOKEN(STR_ACPI_PWRKEY_PROMPT),
@@ -659,6 +742,26 @@ formset
               help        = STRING_TOKEN(STR_ACPI_LEDS_HELP),
               flags       = NUMERIC_SIZE_1 | INTERACTIVE | RESET_REQUIRED,
               default     = FixedPcdGet8 (PcdAcpiLedsDefault),
+              option text = STRING_TOKEN(STR_DISABLED), value = 0, flags = 0;
+              option text = STRING_TOKEN(STR_ENABLED),  value = 1, flags = 0;
+            endoneof;
+          endif;
+          suppressif ideqval ChargeScreenSupported == 0;
+            oneof varid = ChargeScreen,
+              prompt      = STRING_TOKEN(STR_CHARGE_SCREEN_PROMPT),
+              help        = STRING_TOKEN(STR_CHARGE_SCREEN_HELP),
+              flags       = NUMERIC_SIZE_1 | INTERACTIVE,
+              default     = FixedPcdGet8 (PcdChargeScreenDefault),
+              option text = STRING_TOKEN(STR_DISABLED), value = 0, flags = 0;
+              option text = STRING_TOKEN(STR_ENABLED),  value = 1, flags = 0;
+            endoneof;
+          endif;
+          suppressif ideqval SdUhsSupported == 0;
+            oneof varid = SdUhs,
+              prompt      = STRING_TOKEN(STR_SD_UHS_PROMPT),
+              help        = STRING_TOKEN(STR_SD_UHS_HELP),
+              flags       = NUMERIC_SIZE_1 | INTERACTIVE | RESET_REQUIRED,
+              default     = FixedPcdGet8 (PcdSdUhsDefault),
               option text = STRING_TOKEN(STR_DISABLED), value = 0, flags = 0;
               option text = STRING_TOKEN(STR_ENABLED),  value = 1, flags = 0;
             endoneof;
@@ -955,6 +1058,7 @@ formset
 
         subtitle text = STRING_TOKEN(STR_NULL_STRING);
 
+#if (FixedPcdGet32 (PcdSetupLeftOut) & 0x20) == 0
         oneof varid = DisplayForceOutput,
           prompt      = STRING_TOKEN(STR_DISPLAY_FORCE_OUTPUT_PROMPT),
           help        = STRING_TOKEN(STR_DISPLAY_FORCE_OUTPUT_HELP),
@@ -965,7 +1069,9 @@ formset
         endoneof;
 
         subtitle text = STRING_TOKEN(STR_NULL_STRING);
+#endif
 
+#if (FixedPcdGet32 (PcdSetupLeftOut) & 2) == 0
         oneof varid = DisplayDuplicateOutput,
           prompt      = STRING_TOKEN(STR_DISPLAY_DUPLICATE_OUTPUT_PROMPT),
           help        = STRING_TOKEN(STR_DISPLAY_DUPLICATE_OUTPUT_HELP),
@@ -976,6 +1082,7 @@ formset
         endoneof;
 
         subtitle text = STRING_TOKEN(STR_NULL_STRING);
+#endif
 
         oneof varid = DisplayRotation,
           prompt      = STRING_TOKEN(STR_DISPLAY_ROTATION_PROMPT),
@@ -986,6 +1093,15 @@ formset
           option text = STRING_TOKEN(STR_DISPLAY_ROTATION_NONE), value = 1,   flags = 0;
           option text = STRING_TOKEN(STR_DISPLAY_ROTATION_90),   value = 90,  flags = 0;
           option text = STRING_TOKEN(STR_DISPLAY_ROTATION_270),  value = 270, flags = 0;
+        endoneof;
+
+        oneof varid = DisplayScale,
+          prompt      = STRING_TOKEN(STR_DISPLAY_SCALE_PROMPT),
+          help        = STRING_TOKEN(STR_DISPLAY_SCALE_HELP),
+          flags       = NUMERIC_SIZE_1 | INTERACTIVE | RESET_REQUIRED,
+          default     = FixedPcdGet8 (PcdDisplayScaleDefault),
+          option text = STRING_TOKEN(STR_DISPLAY_SCALE_NORMAL), value = 1, flags = 0;
+          option text = STRING_TOKEN(STR_DISPLAY_SCALE_LARGE),  value = 2, flags = 0;
         endoneof;
 
         //
@@ -1023,6 +1139,7 @@ formset
         endif;
     endform;
 
+#if (FixedPcdGet32 (PcdSetupLeftOut) & 0x10) == 0
     //
     // ====================================================================
     // formid 0x1002: ComboPHY Mode
@@ -1076,5 +1193,6 @@ formset
         subtitle text = STRING_TOKEN(STR_NULL_STRING);
         subtitle text = STRING_TOKEN(STR_COMBO_PHY_FORM_SUBTITLE);
     endform;
+#endif
 
 endformset;

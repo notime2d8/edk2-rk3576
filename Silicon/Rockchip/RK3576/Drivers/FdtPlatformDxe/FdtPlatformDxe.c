@@ -216,9 +216,15 @@ FdtPlatformGetFixupConfig (
       Config->FramebufferStride = Info->PixelsPerScanLine * 4;
       break;
     case PixelBltOnly:
-      // Rotated menus: the framebuffer is the native scan, the other way up.
+      // Rotated menus: the framebuffer is the native scan, the other way up,
+      // and with "Firmware Text Size" = Large twice the GOP's size each way.
       Config->FramebufferWidth  = Info->VerticalResolution;
       Config->FramebufferHeight = Info->HorizontalResolution;
+      if (Gop->Mode->FrameBufferSize >= (UINTN)Config->FramebufferWidth * Config->FramebufferHeight * 4 * 4) {
+        Config->FramebufferWidth  *= 2;
+        Config->FramebufferHeight *= 2;
+      }
+
       Config->FramebufferStride = Config->FramebufferWidth * 4;
       break;
     default:

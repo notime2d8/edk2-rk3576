@@ -27,6 +27,7 @@
   GpuRail.c
   Npu.c
   Vdec.c
+  BusClocks.c
   Saradc.c
   Pin40.c
   RK3576DxeHii.vfr
@@ -54,8 +55,6 @@
   PrintLib
   DevicePathLib
   DxeServicesTableLib
-  RK806
-  CruLib
   ArmLib
   ArmSmcLib
   PcdLib
@@ -98,8 +97,12 @@
   gRK3576TokenSpaceGuid.PcdAcpiFanControlSupported
   gRK3576TokenSpaceGuid.PcdAcpiFanControlDefault
   gRK3576TokenSpaceGuid.PcdAcpiCpuIdleStatesDefault
+  gRK3576TokenSpaceGuid.PcdAcpiS0LowPowerIdleDefault
   gRK3576TokenSpaceGuid.PcdCpuMaxFreqSupported
   gRK3576TokenSpaceGuid.PcdCpuMaxFreqDefault
+  gRK3576TokenSpaceGuid.PcdCpuRailLog
+  gRK3576TokenSpaceGuid.PcdCpuRailMinUv
+  gRK3576TokenSpaceGuid.PcdCpuRailBuildTag
   gRK3576TokenSpaceGuid.PcdRk806I2cBus
   gRK3576TokenSpaceGuid.PcdGpuRailReport
   gRK3576TokenSpaceGuid.PcdGpuRail775Supported
@@ -112,6 +115,8 @@
   gRK3576TokenSpaceGuid.PcdAcpiSdioWifiSupported
   gRK3576TokenSpaceGuid.PcdUsbcDpSupported
   gRK3576TokenSpaceGuid.PcdUsbcDpDefault
+  gRK3576TokenSpaceGuid.PcdUsbcSsFlipSupported
+  gRK3576TokenSpaceGuid.PcdUsbcSsFlipDefault
   gRK3576TokenSpaceGuid.PcdAcpiSdioWifiDefault
   gRK3576TokenSpaceGuid.PcdPin40Supported
   gRK3576TokenSpaceGuid.PcdPin40UartDefault
@@ -128,6 +133,12 @@
   gRK3576TokenSpaceGuid.PcdAcpiUsbcPortDefault
   gRK3576TokenSpaceGuid.PcdAcpiLedsSupported
   gRK3576TokenSpaceGuid.PcdAcpiLedsDefault
+  gRK3576TokenSpaceGuid.PcdChargeScreenSupported
+  gRK3576TokenSpaceGuid.PcdChargeScreenDefault
+  gRK3576TokenSpaceGuid.PcdSdUhsSupported
+  gRK3576TokenSpaceGuid.PcdSdUhsDefault
+  gRK3576TokenSpaceGuid.PcdSetupFixedOn
+  gRK3576TokenSpaceGuid.PcdSetupLeftOut
   gRK3576TokenSpaceGuid.PcdRk806I2cBase
   gRK3576TokenSpaceGuid.PcdRk806I2cAddress
   gRK3576TokenSpaceGuid.PcdAcpiVdecDefault
@@ -140,6 +151,7 @@
   gRK3588TokenSpaceGuid.PcdDisplayForceOutputDefault
   gRK3588TokenSpaceGuid.PcdDisplayDuplicateOutputDefault
   gRK3588TokenSpaceGuid.PcdDisplayRotationDefault
+  gRK3588TokenSpaceGuid.PcdDisplayScaleDefault
   gRK3588TokenSpaceGuid.PcdHdmiSignalingModeDefault
   gRK3576TokenSpaceGuid.PcdDisplayBrightnessDefault
   gRK3588TokenSpaceGuid.PcdScreenshotTargetDefault
@@ -156,6 +168,7 @@
   gRK3588TokenSpaceGuid.PcdDisplayForceOutput
   gRK3588TokenSpaceGuid.PcdDisplayDuplicateOutput
   gRK3588TokenSpaceGuid.PcdDisplayRotation
+  gRK3588TokenSpaceGuid.PcdDisplayScale
   gRK3588TokenSpaceGuid.PcdHdmiSignalingMode
   gRK3576TokenSpaceGuid.PcdDisplayBrightness
   gRK3588TokenSpaceGuid.PcdScreenshotTarget
@@ -172,12 +185,14 @@
   gRK3576TokenSpaceGuid.PcdFdtForceGop
   gRK3576TokenSpaceGuid.PcdAcpiFanControl
   gRK3576TokenSpaceGuid.PcdAcpiCpuIdleStates
+  gRK3576TokenSpaceGuid.PcdAcpiS0LowPowerIdle
   gRK3576TokenSpaceGuid.PcdCpuMaxFreq
   gRK3576TokenSpaceGuid.PcdGpuRail775
   gRK3576TokenSpaceGuid.PcdAcpiGpu
   gRK3576TokenSpaceGuid.PcdAcpiNpu
   gRK3576TokenSpaceGuid.PcdAcpiVdec
   gRK3576TokenSpaceGuid.PcdUsbcDp
+  gRK3576TokenSpaceGuid.PcdUsbcSsFlip
   gRK3576TokenSpaceGuid.PcdAcpiSdioWifi
   gRK3576TokenSpaceGuid.PcdPin40Uart
   gRK3576TokenSpaceGuid.PcdPin40RhProxy
@@ -185,6 +200,8 @@
   gRK3576TokenSpaceGuid.PcdHwWatchdog
   gRK3576TokenSpaceGuid.PcdAcpiPwrKey
   gRK3576TokenSpaceGuid.PcdAcpiLeds
+  gRK3576TokenSpaceGuid.PcdChargeScreen
+  gRK3576TokenSpaceGuid.PcdSdUhs
   gRK3576TokenSpaceGuid.PcdAcpiSaradc
   gRK3576TokenSpaceGuid.PcdAcpiVenc
   gRK3576TokenSpaceGuid.PcdAcpiUsbcPort

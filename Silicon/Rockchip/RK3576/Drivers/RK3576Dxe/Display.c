@@ -27,7 +27,6 @@
 
 #include "RK3576DxeFormSetGuid.h"
 #include "Display.h"
-#include "DisplayModeMigrate.h"
 #include "SettingStored.h"
 
 STATIC VOID  *mTextInExInstallRegistration;
@@ -48,10 +47,11 @@ InitializeDisplayVariables (
   UINT16                                     Var16;
   VOID                                       *PcdData;
   DISPLAY_MODE_PRESET_VARSTORE_DATA          ModePreset;
-  DISPLAY_MODE_STORED                        Stored;
-  DISPLAY_MODE_ACTION                        Action;
   DISPLAY_MODE                               ModeCustom;
   DISPLAY_CONNECTORS_PRIORITY_VARSTORE_DATA  ConnectorsPriority;
+  DISPLAY_CONNECTORS_PRIORITY_VARSTORE_DATA  StoredPriority;
+  UINTN                                      Slot;
+  UINTN                                      Filled;
 
   Connectors      = PcdGetPtr (PcdDisplayConnectors);
   ConnectorsCount = PcdGetSize (PcdDisplayConnectors) / sizeof (*Connectors);
@@ -84,8 +84,7 @@ InitializeDisplayVariables (
 
   //
   // DisplayModePreset: write boot-time default hint var for VFR, then the
-  // default when no mode is stored, or, once, when an older firmware may
-  // have stored it (DisplayModeMigrate.h).  After that it is the user's.
+  // default when no mode is stored.  After that it is the user's.
   //
   PcdData = PcdGetPtr (PcdDisplayModePresetDefault);
   ASSERT (PcdData != NULL);
@@ -100,10 +99,6 @@ InitializeDisplayVariables (
                     );
     SETTING_STORED (Status);
 
-    ZeroMem (&Stored, sizeof (Stored));
-    ZeroMem (&ModePreset, sizeof (ModePreset));
-    Stored.Default = ((DISPLAY_MODE_PRESET_VARSTORE_DATA *)PcdData)->Preset;
-
     Size   = sizeof (ModePreset);
     Status = !Reset ? gRT->GetVariable (
                              L"DisplayModePreset",
@@ -112,61 +107,17 @@ InitializeDisplayVariables (
                              &Size,
                              &ModePreset
                              ) : EFI_NOT_FOUND;
-    Stored.HaveMode = !EFI_ERROR (Status) && (Size == sizeof (ModePreset));
-    Stored.Mode     = ModePreset.Preset;
-
-    Var8   = 0;
-    Size   = sizeof (Var8);
-    Status = gRT->GetVariable (
-                    L"DisplayModeVersion",
-                    &gRK3576DxeFormSetGuid,
-                    NULL,
-                    &Size,
-                    &Var8
-                    );
-    Stored.HaveVersion  = !EFI_ERROR (Status) || (Status == EFI_BUFFER_TOO_SMALL);
-    Stored.VersionValid = !EFI_ERROR (Status) && (Size == sizeof (Var8));
-    Stored.Version      = Var8;
-
-    Action = DisplayModeMigrate (&Stored);
-    Status = EFI_SUCCESS;
-    if (Action.WriteDefault) {
+    //
+    // Seed the default only when nothing usable is stored.  A stored mode is
+    // the user's choice (from setup or from the OS) and is kept, whatever the
+    // firmware default is: an earlier "migration" here rewrote every mode
+    // that differed from the default, so on boards whose default is Native
+    // no other mode survived a restart.
+    //
+    if (EFI_ERROR (Status) || (Size != sizeof (ModePreset))) {
       Size   = sizeof (ModePreset);
       Status = PcdSetPtrS (PcdDisplayModePreset, &Size, PcdData);
-
-      //
-      // The variable itself too: a stored one of another size keeps that
-      // size through the PCD.
-      //
-      Status = gRT->SetVariable (
-                      L"DisplayModePreset",
-                      &gRK3576DxeFormSetGuid,
-                      EFI_VARIABLE_NON_VOLATILE | EFI_VARIABLE_BOOTSERVICE_ACCESS | EFI_VARIABLE_RUNTIME_ACCESS,
-                      sizeof (ModePreset),
-                      PcdData
-                      );
-      DEBUG ((
-        EFI_ERROR (Status) ? DEBUG_ERROR : DEBUG_INFO,
-        "RK3576Dxe: Display Mode 0x%x (stored: %d) -> default 0x%x: %r\n",
-        Stored.Mode,
-        Stored.HaveMode,
-        Stored.Default,
-        Status
-        ));
-    }
-
-    if (Action.WriteVersion && !EFI_ERROR (Status)) {
-      Var8   = DISPLAY_MODE_VERSION;
-      Status = gRT->SetVariable (
-                      L"DisplayModeVersion",
-                      &gRK3576DxeFormSetGuid,
-                      EFI_VARIABLE_NON_VOLATILE | EFI_VARIABLE_BOOTSERVICE_ACCESS,
-                      sizeof (Var8),
-                      &Var8
-                      );
-      if (EFI_ERROR (Status)) {
-        DEBUG ((DEBUG_ERROR, "RK3576Dxe: could not store DisplayModeVersion: %r\n", Status));
-      }
+      SETTING_STORED (Status);
     }
   }
 
@@ -205,49 +156,63 @@ InitializeDisplayVariables (
   }
 
   //
-  // DisplayConnectorsPriority: seed from board connector list on first boot.
+  // DisplayConnectorsPriority: GOP looks only at the first ConnectorsCount
+  // slots, so those must hold every active connector.  Keep the stored order
+  // (from setup or from the OS) and repair it instead of replacing it: drop
+  // values that are not active connectors or repeat, then add any active
+  // connector still missing, in board order.  The variable is written only
+  // when that changes it, so a valid choice survives every start.
   //
-  Size   = sizeof (ConnectorsPriority);
+  ZeroMem (&StoredPriority, sizeof (StoredPriority));
+  Size   = sizeof (StoredPriority);
   Status = !Reset ? gRT->GetVariable (
                            L"DisplayConnectorsPriority",
                            &gRK3576DxeFormSetGuid,
                            NULL,
                            &Size,
-                           &ConnectorsPriority
+                           &StoredPriority
                            ) : EFI_NOT_FOUND;
-  //
-  // A saved order from an older firmware lists only the connectors that
-  // firmware knew.  LcdGraphicsOutputDxe drops a connector the order does not
-  // name, so a board that gains one (the TaishanPi 3M's DSI screen) would
-  // never use it.  Seed again when the saved order misses a connector.
-  //
-  if (!EFI_ERROR (Status) && (Size != sizeof (ConnectorsPriority))) {
-    DEBUG ((DEBUG_WARN, "Display: saved connector order has %u bytes, seeding again\n", (UINT32)Size));
-    Status = EFI_NOT_FOUND;
+  if (EFI_ERROR (Status)) {
+    Size = 0;
   }
 
-  if (!EFI_ERROR (Status)) {
-    for (Index = 0; Index < ConnectorsCount; Index++) {
-      UINTN  Slot;
+  ZeroMem (&ConnectorsPriority, sizeof (ConnectorsPriority));
+  Filled = 0;
+  for (Slot = 0; Slot < Size / sizeof (UINT32); Slot++) {
+    UINT32  Value;
 
-      for (Slot = 0; Slot < ARRAY_SIZE (ConnectorsPriority.Order); Slot++) {
-        if (ConnectorsPriority.Order[Slot] == Connectors[Index]) {
-          break;
-        }
-      }
+    Value = StoredPriority.Order[Slot];
+    if (((Value & ConnectorsMask) == 0) || ((Value & (Value - 1)) != 0)) {
+      continue;
+    }
 
-      if (Slot == ARRAY_SIZE (ConnectorsPriority.Order)) {
-        DEBUG ((DEBUG_INFO, "Display: saved connector order lacks 0x%x, seeding again\n", Connectors[Index]));
-        Status = EFI_NOT_FOUND;
+    for (Index = 0; Index < Filled; Index++) {
+      if (ConnectorsPriority.Order[Index] == Value) {
         break;
       }
     }
+
+    if (Index == Filled) {
+      ConnectorsPriority.Order[Filled++] = Value;
+    }
   }
 
-  if (EFI_ERROR (Status)) {
-    ZeroMem (&ConnectorsPriority, sizeof (ConnectorsPriority));
-    CopyMem (&ConnectorsPriority.Order, Connectors, ConnectorsCount * sizeof (*Connectors));
+  for (Index = 0; Index < ConnectorsCount; Index++) {
+    for (Slot = 0; Slot < Filled; Slot++) {
+      if (ConnectorsPriority.Order[Slot] == Connectors[Index]) {
+        break;
+      }
+    }
 
+    if (Slot == Filled) {
+      ConnectorsPriority.Order[Filled++] = Connectors[Index];
+    }
+  }
+
+  if ((Size != sizeof (ConnectorsPriority)) ||
+      (CompareMem (&ConnectorsPriority, &StoredPriority, sizeof (ConnectorsPriority)) != 0))
+  {
+    DEBUG ((DEBUG_INFO, "Display: output priority stored as %u byte(s), repaired\n", (UINT32)Size));
     Size   = sizeof (ConnectorsPriority);
     Status = PcdSetPtrS (PcdDisplayConnectorsPriority, &Size, &ConnectorsPriority);
     SETTING_STORED (Status);
@@ -280,7 +245,10 @@ InitializeDisplayVariables (
                            &Size,
                            &Var8
                            ) : EFI_NOT_FOUND;
-  if (EFI_ERROR (Status)) {
+  if (EFI_ERROR (Status) ||
+      // Not in this board's menu: what an older firmware stored goes.
+      (((FixedPcdGet32 (PcdSetupLeftOut) & BIT1) != 0) && (Var8 != FixedPcdGetBool (PcdDisplayDuplicateOutputDefault))))
+  {
     Status = PcdSetBoolS (PcdDisplayDuplicateOutput, FixedPcdGetBool (PcdDisplayDuplicateOutputDefault));
     SETTING_STORED (Status);
   }
@@ -298,6 +266,22 @@ InitializeDisplayVariables (
                            ) : EFI_NOT_FOUND;
   if (EFI_ERROR (Status)) {
     Status = PcdSet16S (PcdDisplayRotation, FixedPcdGet16 (PcdDisplayRotationDefault));
+    SETTING_STORED (Status);
+  }
+
+  //
+  // DisplayScale
+  //
+  Size   = sizeof (Var8);
+  Status = !Reset ? gRT->GetVariable (
+                           L"DisplayScale",
+                           &gRK3576DxeFormSetGuid,
+                           NULL,
+                           &Size,
+                           &Var8
+                           ) : EFI_NOT_FOUND;
+  if (EFI_ERROR (Status)) {
+    Status = PcdSet8S (PcdDisplayScale, FixedPcdGet8 (PcdDisplayScaleDefault));
     SETTING_STORED (Status);
   }
 

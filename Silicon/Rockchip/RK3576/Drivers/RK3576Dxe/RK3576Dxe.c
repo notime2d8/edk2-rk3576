@@ -39,13 +39,14 @@
 #include "GpuRail.h"
 #include "Npu.h"
 #include "Vdec.h"
+#include "BusClocks.h"
 #include "Saradc.h"
 #include "Pin40.h"
 #include "CpuPerf.h"
 #include "Display.h"
 #include "ComboPhy.h"
-#include <Guid/BootSettingsFormSet.h>
 #include "SettingStored.h"
+#include <Guid/BootSettingsFormSet.h>
 
 extern UINT8  RK3576DxeHiiBin[];
 extern UINT8  RK3576DxeStrings[];
@@ -471,8 +472,40 @@ RK3576NpuEndOfDxe (
   IN VOID       *Context
   )
 {
+  UINT8  Off;
+
   gBS->CloseEvent (Event);
-  RK3576NpuPowerOn ();
+  if (PcdGet8 (PcdAcpiNpu) != 0) {
+    RK3576NpuPowerOn ();
+    return;
+  }
+
+  // What was switched off, readable from the OS (volatile).
+  Off = RK3576NpuPowerOff ();
+  gRT->SetVariable (
+         L"NpuOffSteps",
+         &gRK3576DxeFormSetGuid,
+         EFI_VARIABLE_BOOTSERVICE_ACCESS | EFI_VARIABLE_RUNTIME_ACCESS,
+         sizeof (Off),
+         &Off
+         );
+}
+
+/**
+  Right before an OS starts: the thermal shutdown on the sensors whose first
+  readings were not good enough, if any.
+**/
+STATIC
+VOID
+EFIAPI
+RK3576TsadcReadyToBoot (
+  IN EFI_EVENT  Event,
+  IN VOID       *Context
+  )
+{
+  if (Rk3576TsadcIsRunning ()) {
+    Rk3576TsadcArmTshut ();
+  }
 }
 
 EFI_STATUS
@@ -483,6 +516,7 @@ RK3576EntryPoint (
   )
 {
   EFI_STATUS  Status;
+  EFI_EVENT   TsadcEvent;
 
   //
   // Build identity, unconditional and at DEBUG_ERROR so it survives any
@@ -502,6 +536,9 @@ RK3576EntryPoint (
   DEBUG ((DEBUG_ERROR, "RK3576Dxe: build %a %a\n", __DATE__, __TIME__));
 
   RK3576DumpEntryState ();
+
+  /* Bus clocks as Linux assigns them (BusClocks.c), before any device is used */
+  RK3576BusClocksInit ();
 
   /* Register HII form (ACPI/DT mode switcher) in the UEFI setup browser */
   Status = RK3576InstallHiiPages ();
@@ -544,14 +581,12 @@ RK3576EntryPoint (
   RK3576GpuPowerOn ();
 
   /*
-   * The NPU, only if setup asks for it, the OS gets ACPI and the board can
-   * set the NPU rail: the Windows driver (woa-rockchip-npu) is its only user.
-   * On by default; a board that cannot set the rail does not show the
-   * option, so the default being on says nothing there and is not logged
-   * as an error.
+   * The NPU, only if the OS gets ACPI and the board can set the NPU rail:
+   * powered up for the Windows driver (woa-rockchip-npu) if setup asks for
+   * it, its power cut if not.  A board that cannot set the rail does not
+   * show the option, so that is not logged as an error.
    */
-  if ((PcdGet8 (PcdAcpiNpu) != 0) &&
-      ((PcdGet32 (PcdConfigTableMode) & CONFIG_TABLE_MODE_ACPI) != 0))
+  if ((PcdGet32 (PcdConfigTableMode) & CONFIG_TABLE_MODE_ACPI) != 0)
   {
     EFI_EVENT  NpuEvent;
 
@@ -613,7 +648,9 @@ RK3576EntryPoint (
    * PcdTsadcTshutTemp), if the board asks for it (PcdTsadcEnable).  Before
    * the fan, so the log shows the temperature the fan starts at.
    */
-  Rk3576TsadcInit ();
+  if (!EFI_ERROR (Rk3576TsadcInit ())) {
+    EfiCreateEventReadyToBootEx (TPL_CALLBACK, RK3576TsadcReadyToBoot, NULL, &TsadcEvent);
+  }
 
   /*
    * SARADC converter clock at 1 MHz, for the OS driver of \_SB.ADC0, on a

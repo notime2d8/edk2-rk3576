@@ -17,4 +17,9 @@ RK3576NpuPowerOn (
   VOID
   );
 
+UINT8
+RK3576NpuPowerOff (
+  VOID
+  );
+
 #endif

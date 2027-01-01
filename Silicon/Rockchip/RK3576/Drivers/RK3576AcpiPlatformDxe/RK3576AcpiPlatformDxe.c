@@ -20,11 +20,13 @@
 #include <Protocol/NonDiscoverableDevice.h>
 #include <Protocol/PciRootBridgeIo.h>
 #include <Protocol/RockchipDsiPanel.h>
+#include <Protocol/RockchipI2cMasterProtocol.h>
 #include <Library/AcpiLib.h>
 #include <Library/BaseLib.h>
 #include <Library/BaseMemoryLib.h>
 #include <Library/DebugLib.h>
 #include <Library/DevicePathLib.h>
+#include <Library/IoLib.h>
 #include <Library/MemoryAllocationLib.h>
 #include <Library/UefiBootServicesTableLib.h>
 #include <Library/UefiLib.h>
@@ -428,6 +430,61 @@ AcpiDsdtFixupStatus (
 }
 
 //
+// The clock chip for Windows (\_SB.CLK0) is on a bus the firmware keeps using.
+// It is hidden in the DSDT, and shown only when I2cDxe has tested the hardware
+// lock that keeps the two apart and takes it at runtime.
+//
+STATIC
+VOID
+AcpiDsdtFixupClock (
+  IN EFI_ACPI_SDT_PROTOCOL  *AcpiSdtProtocol,
+  IN EFI_ACPI_HANDLE        TableHandle
+  )
+{
+  EFI_STATUS                    Status;
+  EFI_HANDLE                    *Handles;
+  UINTN                         HandleCount;
+  UINTN                         Index;
+  ROCKCHIP_I2C_MASTER_PROTOCOL  *Bus;
+  BOOLEAN                       Locked;
+
+  if (FixedPcdGet32 (PcdI2cRuntimeHwLockAddress) == 0) {
+    return;
+  }
+
+  Status = gBS->LocateHandleBuffer (
+                  ByProtocol,
+                  &gRockchipI2cMasterProtocolGuid,
+                  NULL,
+                  &HandleCount,
+                  &Handles
+                  );
+  if (EFI_ERROR (Status)) {
+    return;
+  }
+
+  Locked = FALSE;
+  for (Index = 0; Index < HandleCount; Index++) {
+    Status = gBS->HandleProtocol (Handles[Index], &gRockchipI2cMasterProtocolGuid, (VOID **)&Bus);
+    if (!EFI_ERROR (Status) && (Bus->Bus == FixedPcdGet8 (PcdI2cRuntimeHwLockBus))) {
+      Locked = (Bus->RuntimeHwLock == FixedPcdGet32 (PcdI2cRuntimeHwLockAddress));
+    }
+  }
+
+  gBS->FreePool (Handles);
+
+  if (!Locked) {
+    DEBUG ((DEBUG_WARN, "AcpiPlatform: no hardware lock, clock device stays hidden\n"));
+    return;
+  }
+
+  Status = AcpiAmlObjectUpdateInteger (AcpiSdtProtocol, TableHandle, "\\_SB.CLK0.LCKD", 1);
+  if (EFI_ERROR (Status)) {
+    DEBUG ((DEBUG_ERROR, "AcpiPlatform: Failed to show the clock device. Status=%r\n", Status));
+  }
+}
+
+//
 // The board's fan SSDT (OEM table ID "RKFAN") is installed only when "Fan
 // Mode" in setup (PcdAcpiFanControl) is Performance, Balanced or Quiet, not
 // Always on or Off.  Without it the DSDT's
@@ -458,9 +515,11 @@ FanModeOnPoint (
 // Exactly one CPU idle SSDT is installed, chosen by "CPU Idle States" in
 // setup (PcdAcpiCpuIdleStates):
 //
-//   enabled   AcpiTables/CpuIdle.asl,    OEM table ID "RKLPI": WFI and core
-//             power-down.
-//   disabled  AcpiTables/CpuIdleWfi.asl, OEM table ID "RKWFI": WFI only.
+//   1, 2      AcpiTables/CpuIdle.asl,    OEM table ID "RKLPI": WFI and core
+//             power-down.  1 also installs the CSRT always-on timer
+//             (AcpiTables/Csrt.aslc); 2 marks the GTDT timers Always-On
+//             instead (diagnostic, see CpuIdleGtdtAlwaysOn).
+//   0         AcpiTables/CpuIdleWfi.asl, OEM table ID "RKWFI": WFI only.
 //
 // Both define _LPI on the same eight processors and the same \_SB._OSC, so
 // installing both would be a duplicate-object error.  The WFI-only table is
@@ -542,17 +601,17 @@ FanModeOnPoint (
 #define USBC_SSDT_OEM_TABLE_ID  SIGNATURE_64 ('R', 'K', 'U', 'S', 'B', 'C', ' ', ' ')
 
 //
-// UNTESTED EXPERIMENT for the 0x5C bugcheck with CpuIdle.asl ("RKLPI"; see
-// its "Windows: bugcheck 0x5C").  Hypothesis: the HAL refuses an idle state
-// that loses core context because the GTDT names no timer that keeps
-// running through it.  With "CPU Idle States" on, and only then, the
-// per-core timers' Always-On capability flag is set in the GTDT, so the
-// HAL's check (if that is the check) passes.
+// DIAGNOSTIC for the 0x5C bugcheck with CpuIdle.asl ("RKLPI"; see its
+// "Windows: bugcheck 0x5C"), "CPU Idle States" = 2 only.  The cause is
+// confirmed: Windows' idle path needs a TIMER_ALWAYS_ON timer once the
+// clock timer (the per-core generic timer) can stop, and bugchecks 0x5C
+// 0x113, 0x21 when it has none.  Marking the per-core timers Always-On in
+// the GTDT makes the HAL skip that path.
 //
 // The flag is not true on RK3576: a powered-down core's comparator stops
-// (mainline's local-timer-stop).  So this only tests the hypothesis.  If
-// Windows then boots, expect timers on idle cores to fire late (a slow
-// clock, stalls until some other interrupt), and do not ship it as a fix.
+// (mainline's local-timer-stop).  Expect timers on idle cores to fire late
+// (a slow clock, stalls until some other interrupt).  Setting 1 is the
+// real fix: the CSRT always-on timer and the HalExtRk3576Timer extension.
 //
 STATIC
 VOID
@@ -575,6 +634,59 @@ CpuIdleGtdtAlwaysOn (
   DEBUG ((
     DEBUG_ERROR,
     "AcpiPlatform: CPU idle states on: GTDT timers marked Always-On (untested 0x5C experiment)\n"
+    ));
+}
+
+//
+// The CSRT always-on timer (AcpiTables/Csrt.aslc, BUSTIMER0 channel 0) is
+// published with "CPU Idle States" = 1 only, so winload loads the
+// HalExtRk3576Timer HAL extension only then.  Its clocks are ungated and
+// CLK_TIMER0_ROOT is switched to xin24m (the 24 MHz the CSRT states) before
+// the table goes out; the channel itself is left stopped for the HAL
+// extension.  Register bits from Linux drivers/clk/rockchip/clk-rk3576.c:
+//
+//   PCLK_BUSTIMER0   CLKGATE_CON(17) bit 3
+//   CLK_TIMER0_ROOT  CLKGATE_CON(17) bit 5, mux CLKSEL_CON(71) bit 14
+//                    (0 clk_cpll_div10, 1 xin24m)
+//   CLK_TIMER0       CLKGATE_CON(17) bit 6
+//
+// Rockchip CRU registers take a write mask in bits 31:16; a gate bit of 0
+// is clock on.
+//
+#define RK3576_CRU_BASE_ADDR          0x27200000
+#define RK3576_CRU_CLKSEL_CON71       (RK3576_CRU_BASE_ADDR + 0x0300 + 71 * 4)
+#define RK3576_CRU_CLKGATE_CON17      (RK3576_CRU_BASE_ADDR + 0x0800 + 17 * 4)
+#define RK3576_TIMER0_ROOT_SEL_24M    BIT14
+#define RK3576_TIMER0_GATE_BITS       (BIT3 | BIT5 | BIT6)
+
+#define RK3576_AO_TIMER_CH0_BASE      0x2ACC0000
+#define RK3576_TIMER_CONTROL          0x10
+#define RK3576_TIMER_INT_STATUS       0x18
+
+STATIC
+VOID
+CpuIdleAlwaysOnTimerClockInit (
+  VOID
+  )
+{
+  MmioWrite32 (
+    RK3576_CRU_CLKSEL_CON71,
+    (RK3576_TIMER0_ROOT_SEL_24M << 16) | RK3576_TIMER0_ROOT_SEL_24M
+    );
+  MmioWrite32 (RK3576_CRU_CLKGATE_CON17, RK3576_TIMER0_GATE_BITS << 16);
+
+  //
+  // Channel 0 stopped, interrupt masked and acknowledged.
+  //
+  MmioWrite32 (RK3576_AO_TIMER_CH0_BASE + RK3576_TIMER_CONTROL, 0);
+  MmioWrite32 (RK3576_AO_TIMER_CH0_BASE + RK3576_TIMER_INT_STATUS, 1);
+
+  DEBUG ((
+    DEBUG_ERROR,
+    "AcpiPlatform: CPU idle states: core power-down, CSRT always-on timer 0x%x (24 MHz), CLKSEL71 0x%08x GATE17 0x%08x\n",
+    RK3576_AO_TIMER_CH0_BASE,
+    MmioRead32 (RK3576_CRU_CLKSEL_CON71),
+    MmioRead32 (RK3576_CRU_CLKGATE_CON17)
     ));
 }
 
@@ -772,9 +884,26 @@ AcpiTableCheck (
   }
 
   if ((AcpiHeader->Signature == EFI_ACPI_5_1_GENERIC_TIMER_DESCRIPTION_TABLE_SIGNATURE) &&
-      (PcdGet8 (PcdAcpiCpuIdleStates) != 0))
+      (PcdGet8 (PcdAcpiCpuIdleStates) == 2))
   {
     CpuIdleGtdtAlwaysOn (AcpiHeader);
+  }
+
+  if (AcpiHeader->Signature == EFI_ACPI_6_3_CORE_SYSTEM_RESOURCE_TABLE_SIGNATURE) {
+    if (PcdGet8 (PcdAcpiCpuIdleStates) != 1) {
+      DEBUG ((DEBUG_INFO, "AcpiPlatform: CPU idle states not \"Core power-down\", CSRT always-on timer not installed\n"));
+      return FALSE;
+    }
+
+    CpuIdleAlwaysOnTimerClockInit ();
+  }
+
+  if ((AcpiHeader->Signature == EFI_ACPI_6_3_FIXED_ACPI_DESCRIPTION_TABLE_SIGNATURE) &&
+      (PcdGet8 (PcdAcpiS0LowPowerIdle) != 0) &&
+      (AcpiHeader->Length >= sizeof (EFI_ACPI_6_3_FIXED_ACPI_DESCRIPTION_TABLE)))
+  {
+    ((EFI_ACPI_6_3_FIXED_ACPI_DESCRIPTION_TABLE *)AcpiHeader)->Flags |= EFI_ACPI_6_3_LOW_POWER_S0_IDLE_CAPABLE;
+    DEBUG ((DEBUG_ERROR, "AcpiPlatform: Modern Standby on: FADT LOW_POWER_S0_IDLE_CAPABLE set\n"));
   }
 
   if (AcpiHeader->Signature == EFI_ACPI_6_3_FIRMWARE_ACPI_CONTROL_STRUCTURE_SIGNATURE) {
@@ -818,7 +947,9 @@ AcpiDsdtFixupThermal (
   EFI_STATUS  Status;
   UINTN       Index;
   INT32       TrimMc;
-  CHAR8       *BiasPath[] = { "\\_SB.TSB0", "\\_SB.TSB1", "\\_SB.TSB2" };
+  CHAR8       *BiasPath[] = {
+    "\\_SB.TSB0", "\\_SB.TSB1", "\\_SB.TSB2", "\\_SB.TSB3", "\\_SB.TSB4", "\\_SB.TSB5"
+  };
 
   if (!FixedPcdGetBool (PcdTsadcEnable)) {
     return;
@@ -902,6 +1033,7 @@ NotifyEndOfDxeEvent (
   }
 
   AcpiDsdtFixupStatus (mAcpiSdtProtocol, TableHandle);
+  AcpiDsdtFixupClock (mAcpiSdtProtocol, TableHandle);
   AcpiDsdtFixupThermal (mAcpiSdtProtocol, TableHandle);
 
   mAcpiSdtProtocol->Close (TableHandle);
@@ -1351,6 +1483,34 @@ NotifyLoadedImage (
   }
 }
 
+//
+// SD card UHS-I test mode (setup option PcdSdUhs): \_SB.SDUH selects the
+// SDHC _DSD that offers 1.8 V signalling and names the RK806 PLDO behind
+// vqmmc (Sdhc.asl). Only on a board that sets PcdSdUhsSupported; the DSDT
+// checksum is updated at ExitBootServices.
+//
+STATIC
+VOID
+AcpiPublishSdUhs (
+  VOID
+  )
+{
+  EFI_STATUS  Status;
+
+  if (!FixedPcdGetBool (PcdSdUhsSupported) || (mDsdtTable == NULL) ||
+      (PcdGet8 (PcdSdUhs) == 0))
+  {
+    return;
+  }
+
+  Status = AcpiUpdateSdtNameInteger (mDsdtTable, "SDUH", 1);
+  DEBUG ((
+    EFI_ERROR (Status) ? DEBUG_ERROR : DEBUG_INFO,
+    "AcpiPlatform: SD card UHS-I offered to the OS: %r\n",
+    Status
+    ));
+}
+
 STATIC
 VOID
 EFIAPI
@@ -1371,6 +1531,7 @@ NotifyReadyToBoot (
 
   AcpiPublishEdid ();
   AcpiPublishBacklight ();
+  AcpiPublishSdUhs ();
 
   EfiCreateProtocolNotifyEvent (
     &gEfiLoadedImageProtocolGuid,
