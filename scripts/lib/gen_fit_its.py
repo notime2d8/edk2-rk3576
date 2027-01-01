@@ -20,6 +20,9 @@ Usage:
                    at boot: the SPL has to load it, and RkFvbDxe writes it
                    back to the same place in the FIT.  It carries no hash
                    because the firmware rewrites it.
+                   An unused image, "gap", keeps it at NVDATA_OFFSET whatever
+                   the size of EDK2: an update that moves it would lose the
+                   user's settings.  <pkgdir>/gap.bin is written here.
 
 The entry point is the paddr of atf-1 (main code segment), which SPL/BL31
 uses as the firmware entry in the FIT configuration node.
@@ -34,6 +37,8 @@ import glob
 
 
 BL33_LOAD_ADDR = 0x40800000   # Must match TF-A BL33_BASE
+NVDATA_OFFSET = 0xD50000      # in the FIT; sector 43648 of an SD card or eMMC
+FIT_ALIGN = 0x1000            # mkimage -B: the header and every image
 OPTEE_LOAD_ADDR = 0x08400000
 
 
@@ -81,6 +86,18 @@ def make_atf_node(idx: int, paddr: int, filename: str, entry: int | None) -> str
     return "\n".join(lines)
 
 
+def write_gap(pkgdir: str, images: list[str]) -> None:
+    """gap.bin: from the end of the last of the images to NVDATA_OFFSET."""
+    end = FIT_ALIGN     # the header
+    for name in images:
+        size = os.path.getsize(os.path.join(pkgdir, name))
+        end += (size + FIT_ALIGN - 1) & ~(FIT_ALIGN - 1)
+    if end >= NVDATA_OFFSET:
+        raise RuntimeError(f"the FIT's images reach {end:#x}, the settings start at {NVDATA_OFFSET:#x}")
+    with open(os.path.join(pkgdir, "gap.bin"), "wb") as f:
+        f.write(bytes(NVDATA_OFFSET - end))
+
+
 def generate(pkgdir: str, device: str, bl31_entry: int, nvdata_load=None) -> str:
     segs = discover_bl31_segs(pkgdir)
     if not segs:
@@ -121,7 +138,15 @@ def generate(pkgdir: str, device: str, bl31_entry: int, nvdata_load=None) -> str
     nvdata_node = ""
     if nvdata_load is not None:
         loadables.append("nvdata")
-        nvdata_node = f"""\t\tnvdata {{
+        write_gap(pkgdir, [os.path.basename(p) for _, p in ordered_segs] + [f"{device}.dtb", "BL33_AP_UEFI.Fv"])
+        nvdata_node = f"""\t\tgap {{
+\t\t\tdescription = "unused";
+\t\t\tdata = /incbin/("./gap.bin");
+\t\t\ttype = "firmware";
+\t\t\tarch = "arm64";
+\t\t\tcompression = "none";
+\t\t}};
+\t\tnvdata {{
 \t\t\tdescription = "UEFI NV variable store";
 \t\t\tdata = /incbin/("./nvdata.bin");
 \t\t\ttype = "firmware";
@@ -162,6 +187,9 @@ def generate(pkgdir: str, device: str, bl31_entry: int, nvdata_load=None) -> str
 \t\t\tcompression = "none";
 \t\t\tload = <{BL33_LOAD_ADDR:#010x}>;
 \t\t\tentry = <{BL33_LOAD_ADDR:#010x}>;
+\t\t\thash {{
+\t\t\t\talgo = "sha256";
+\t\t\t}};
 \t\t}};
 {nvdata_node}\t}};
 

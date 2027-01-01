@@ -9,3 +9,9 @@ SARADC_IN0_BOOT
 LIBINPUT_CALIBRATION_MATRIX
 # a GRUB setting (/etc/default/grub)
 GRUB_CMDLINE_LINUX_DEFAULT
+# registers and settings of the display and Mali drivers, in other repositories
+EDP0_IF_CTRL
+DP0_IF_CTRL
+VIDEO_MAPPING
+MW_DP_MAX_RATE
+VK_DRIVER_FILES

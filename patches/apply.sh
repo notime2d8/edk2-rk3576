@@ -16,7 +16,7 @@
 #   --with-debug   also apply the optional 0003/0004 UART-tracing patches
 #   --check        report status only; apply nothing (exit 1 if any required
 #                  patch is missing)
-#   EDK2_ROOT      defaults to <repo>/edk2_port/edk2
+#   EDK2_ROOT      defaults to <repo>/third_party/edk2
 #
 # Re-running is safe. Several patches touch the same lines, so whether the
 # series is applied cannot be told patch by patch: a stamp in the checkout's git
@@ -30,7 +30,7 @@
 set -euo pipefail
 
 PATCH_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-EDK2_ROOT="${PATCH_DIR}/../edk2"
+EDK2_ROOT="${PATCH_DIR}/../third_party/edk2"
 WITH_DEBUG=0
 CHECK_ONLY=0
 
@@ -77,7 +77,10 @@ if [ -e "${EDK2_ROOT}/.git" ]; then
     git -C "${EDK2_ROOT}" diff --ignore-submodules=all >"${SAVED}"
     echo "  another series was applied: resetting the checkout (what was in it: ${SAVED})"
     git -C "${EDK2_ROOT}" checkout -q -- .
-    git -C "${EDK2_ROOT}" clean -fdq
+    # The files the series adds, and no other untracked file.
+    grep -h -A1 '^--- /dev/null' "${PATCH_DIR}"/[0-9][0-9][0-9][0-9]-*.patch \
+      | sed -n 's|^+++ b/\([^[:space:]]*\).*|\1|p' \
+      | while read -r added; do rm -f "${EDK2_ROOT}/${added}"; done
     rm -f "${STAMP}"
   fi
 fi

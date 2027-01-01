@@ -214,6 +214,8 @@ if [ -f "$BT_GENSEC" ] && [ -f "$BT_LIBCOMMON" ]; then
     [ "$HAVE_ARCH" = "$WANT_ARCH" ] && NEED_BUILD=0
     [ "$NEED_BUILD" = 1 ] && warn "BaseTools is $HAVE_ARCH but the host is $WANT_ARCH; rebuilding"
 fi
+# A patch of ours changed them (0041).
+[ -z "$(find "$EDK2/BaseTools/Source/C" -name '*.c' -newer "$BT_GENSEC" -print -quit 2>/dev/null)" ] || NEED_BUILD=1
 if [ "$NEED_BUILD" = 1 ]; then
     make -C "$EDK2/BaseTools" CC=gcc CXX=g++ BUILD_CC=gcc BUILD_CXX=g++ -j"$(nproc)" >/dev/null
     [ -f "$BT_GENSEC" ] || die "BaseTools build produced no GenSec"

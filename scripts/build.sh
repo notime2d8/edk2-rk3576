@@ -10,6 +10,9 @@
 # Usage:
 #   scripts/build.sh <board>          # boards/<board>.conf
 #   scripts/build.sh <board> clean    # wipe Build/ and Conf/ first
+#   scripts/build.sh vitapro hdmi    # build the experimental HDMI firmware
+#   scripts/build.sh vitapro hdmi-nldo3-test  # also test HDMI at 837.5 mV
+#   scripts/build.sh vitapro usb-late-attach-test  # legacy alias with a distinct build label
 #   scripts/build.sh <board> --usb-disk
 #                                     # with USB disk mode, not for a release
 #                                     # (USB_DISK_ENABLE in Rockchip.dsc.inc)
@@ -43,6 +46,8 @@ for ARG in "${@:2}"; do
         clean) CLEAN=yes ;;
         --usb-disk) OPTION_FLAGS+=(-D USB_DISK_ENABLE=TRUE) ;;
         --emmc-hs200) OPTION_FLAGS+=(-D EMMC_HS200_ENABLE=TRUE) ;;
+        hdmi|hdmi-nldo3-test|usb-late-attach-test)
+            [ "$BOARD" = vitapro ] || die "$ARG is for vitapro only" ;;
         *) die "unknown argument: $ARG" ;;
     esac
 done
@@ -54,6 +59,15 @@ fi
 
 EDK2="$(edk2_dir)"
 [ -d "$EDK2/BaseTools" ] || die "EDK2 not found at $EDK2; run scripts/setup-host.sh first"
+
+# Without its patches the firmware builds and then behaves differently, and
+# nothing else says so.
+"$ROOT/patches/apply.sh" --check "$EDK2" >/dev/null \
+    || die "patches/ is not applied to $EDK2; run scripts/setup-host.sh"
+
+# A failed build must not leave the last firmware for package.sh to pick up.
+FV="$ROOT/Build/$PLATFORM_NAME/${BUILD_TARGET}_GCC/FV/BL33_AP_UEFI.Fv"
+rm -f "$FV"
 
 step "Preparing build environment"
 
@@ -126,11 +140,45 @@ if [ "$BUILD_TARGET" != RELEASE ]; then
   FW_REV="${FW_REV}-${BUILD_TARGET,,}"
 fi
 
+BUILD_OPTIONS=()
+if [ "$BOARD" = vitapro ]; then
+    case "${2:-}" in
+        usb-late-attach-test)
+            BUILD_OPTIONS=(-D VITA_USB_LATE_ATTACH_TEST=TRUE)
+            FW_REV="${FW_REV}-$2"
+            ;;
+        hdmi|hdmi-nldo3-test)
+            BUILD_OPTIONS=(-D RK_DW_HDMI_QP_ENABLE=TRUE)
+            FW_REV="${FW_REV}-$2"
+            ;;
+    esac
+    if [ "${2:-}" = hdmi-nldo3-test ]; then
+        BUILD_OPTIONS+=(-D VITA_HDMI_NLDO3_TEST=TRUE)
+    fi
+    # The panel's video port (VitaPro.dsc): VITA_PANEL_VP=1 puts it on VP1.
+    if [ -n "${VITA_PANEL_VP:-}" ]; then
+        BUILD_OPTIONS+=(-D VITA_PANEL_VP="$VITA_PANEL_VP")
+        FW_REV="${FW_REV}-PanelVp${VITA_PANEL_VP}"
+    fi
+    # DisplayPort audio test (VitaPro.dsc): VITA_DP_AUDIO=1 clocks spdif_tx3 and describes it in the DSDT.
+    if [ "${VITA_DP_AUDIO:-}" = 1 ]; then
+        BUILD_OPTIONS+=(-D VITA_DP_AUDIO_TEST=TRUE)
+        FW_REV="${FW_REV}-DpAudio"
+    fi
+    # CPU rail test builds (VitaPro.dsc): VITA_CPU_TEST=CPU1608 or CPU1800RAILS.
+    if [ -n "${VITA_CPU_TEST:-}" ]; then
+        BUILD_OPTIONS+=(-D VITA_CPU_TEST="$VITA_CPU_TEST")
+        FW_REV="${FW_REV}-${VITA_CPU_TEST}"
+    fi
+fi
+
 set +e
 build -s -n "$(nproc)" -a AARCH64 -t GCC \
       -p "$DSC_FILE" \
       -b "$BUILD_TARGET" \
+      -D SOURCE_ROOT="$ROOT" \
       -D FIRMWARE_VER="rk3576-${PLATFORM_NAME}-${FW_REV}" \
+      "${BUILD_OPTIONS[@]}" \
       "${OPTION_FLAGS[@]}" \
       2>&1 | tee "$LOG"
 rc="${PIPESTATUS[0]}"
@@ -145,7 +193,6 @@ if [ "$rc" -ne 0 ] || grep -qE '^build\.py\.\.\..*error|error [0-9A-F]{4}:' "$LO
     die "build failed (exit $rc), full log: $LOG"
 fi
 
-FV="$ROOT/Build/$PLATFORM_NAME/${BUILD_TARGET}_GCC/FV/BL33_AP_UEFI.Fv"
 [ -f "$FV" ] || die "build reported success but $FV is missing"
 
 ok "$PLATFORM_NAME built: $(basename "$FV") ($(( $(stat -c%s "$FV") / 1024 )) KB)"

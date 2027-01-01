@@ -1,0 +1,228 @@
+# vitapro: what its ACPI tables say, as built from the source.
+# Made by "acpi.py update", compared by "acpi.py check". Do not edit by hand.
+
+[Dsdt.asl]
+_SB.PKG0 hid=ACPI0010 uid=8
+_SB.PKG0.CLU0 hid=ACPI0010 uid=9
+_SB.PKG0.CLU0.CPU0 hid=ACPI0007 uid=0
+_SB.PKG0.CLU0.CPU1 hid=ACPI0007 uid=1
+_SB.PKG0.CLU0.CPU2 hid=ACPI0007 uid=2
+_SB.PKG0.CLU0.CPU3 hid=ACPI0007 uid=3
+_SB.PKG0.CLU1 hid=ACPI0010 uid=10
+_SB.PKG0.CLU1.CPU4 hid=ACPI0007 uid=4
+_SB.PKG0.CLU1.CPU5 hid=ACPI0007 uid=5
+_SB.PKG0.CLU1.CPU6 hid=ACPI0007 uid=6
+_SB.PKG0.CLU1.CPU7 hid=ACPI0007 uid=7
+_SB.GPI0 hid=RKCP3002 cid=PRP0001 uid=0
+  mem 0x27320000 +0x100
+  irq 185 level shared
+_SB.GPI1 hid=RKCP3002 cid=PRP0001 uid=1
+  mem 0x2ae10000 +0x100
+  irq 189 level shared
+_SB.GPI2 hid=RKCP3002 cid=PRP0001 uid=2
+  mem 0x2ae20000 +0x100
+  irq 193 level shared
+_SB.GPI3 hid=RKCP3002 cid=PRP0001 uid=3
+  mem 0x2ae30000 +0x100
+  irq 197 level shared
+_SB.GPI4 hid=RKCP3002 cid=PRP0001 uid=4
+  mem 0x2ae40000 +0x100
+  irq 201 level shared
+_SB.PINC hid=RKCP3005 cid=PRP0001 uid=4
+  mem 0x26040000 +0xc000
+_SB.SDHC hid=RKCPFE2C uid=0 sta=15
+  mem 0x2a310000 +0x4000
+  irq 283 level exclusive
+  gpioio _SB.GPI0 pin 7 PullUp
+  gpioint _SB.GPI0 pin 7 Edge PullUp
+_SB.SDHC.SDMM
+_SB.SDC1 hid=RKCPFE2C uid=1
+  mem 0x2a320000 +0x4000
+  irq 284 level exclusive
+  gpioio _SB.GPI1 pin 19 PullUp
+  gpioint _SB.GPI1 pin 19 Edge PullUp
+_SB.SDC1.SDMM
+_SB.SDC3 hid=RKCP0D40 uid=3
+  mem 0x2a330000 +0x10000
+  irq 285 level exclusive
+_SB.SDC3.SDMM
+_SB.PCI0 hid=PNP0A08 cid=PNP0A03 uid=0 sta=15
+_SB.PCI0.RES0 hid=AMZN0001 cid=PNP0C02 uid=0
+_SB.PCI0.RES1 hid=PNP0C02 uid=1
+_SB.PCI1 hid=PNP0A08 cid=PNP0A03 uid=1 sta=15
+_SB.PCI1.RES0 hid=AMZN0001 cid=PNP0C02 uid=1
+_SB.PCI1.RES1 hid=PNP0C02 uid=2
+_SB.BTH0 hid=RKCP8852 uid=0
+  mem 0x2ad90000 +0x100
+  irq 114 level exclusive
+  gpioio _SB.GPI2 pin 14 PullNone
+  gpioio _SB.GPI2 pin 13 PullNone
+_SB.VOL0 hid=ACPI0011
+  gpioint _SB.GPI3 pin 26 Edge PullUp
+  gpioint _SB.GPI3 pin 25 Edge PullUp
+_SB.SPI1 hid=RKCP3003 cid=PRP0001 uid=1
+  mem 0x2ad00000 +0x1000
+  irq 149 level exclusive
+_SB.SPI1.PAD0 hid=RKCP0A17
+  mem 0x2ade7000 +0x1000
+  spi _SB.SPI1 0
+  gpioio _SB.GPI3 pin 7 PullUp
+_SB.I2C0 hid=RKCP3001 cid=PRP0001 uid=0
+  mem 0x27300000 +0x1000
+  irq 120 level exclusive
+_SB.I2C1 hid=RKCP3001 cid=PRP0001 uid=1
+  mem 0x2ac40000 +0x1000
+  irq 121 level exclusive
+_SB.I2C2 hid=RKCP3001 cid=PRP0001 uid=2
+  mem 0x2ac50000 +0x1000
+  irq 122 level exclusive
+_SB.I2C3 hid=RKCP3001 cid=PRP0001 uid=3
+  mem 0x2ac60000 +0x1000
+  irq 123 level exclusive
+_SB.I2C0.TCH0 hid=RKCP0A12
+  i2c _SB.I2C0 at 0x70 400000 Hz
+  gpioint _SB.GPI0 pin 21 Edge ActiveLow PullUp
+_SB.I2C2.ACC0 hid=RKCP0A18
+  i2c _SB.I2C2 at 0x68 400000 Hz
+_SB.CPFQ hid=RKCP0CF1 uid=0
+  mem 0x4010f000 +0x1000
+  i2c _SB.I2C1 at 0x23 100000 Hz
+_SB.VBAT hid=RKCP0A19 uid=0
+_SB.CLK0 hid=ACPI000E uid=0
+_SB.DMA0 hid=ARMH0330 uid=0
+  mem 0x2ab90000 +0x4000
+  irq 64 level exclusive
+  irq 65 level exclusive
+_SB.DMA2 hid=ARMH0330 uid=2
+  mem 0x2abd0000 +0x4000
+  irq 68 level exclusive
+  irq 69 level exclusive
+_SB.SAI6 hid=RKCP3004 uid=6
+  mem 0x27d50000 +0x1000
+  irq 225 level exclusive
+_SB.SPD3 hid=RKCP3004 uid=13
+  mem 0x27ea0000 +0x1000
+  irq 230 level exclusive
+_SB.SAI1 hid=RKCP3004 uid=1
+  mem 0x2a610000 +0x1000
+  irq 220 level exclusive
+_SB.I2C3.ES83 hid=RKCP8388 uid=0
+  i2c _SB.I2C3 at 0x10 100000 Hz
+  i2c _SB.I2C3 at 0x58 100000 Hz
+  i2c _SB.I2C3 at 0x5b 100000 Hz
+  gpioio _SB.GPI0 pin 19 PullNone
+  gpioio _SB.GPI4 pin 4 PullUp
+  gpioint _SB.GPI4 pin 4 Edge PullUp
+_SB.USBC hid=RKCP0A1A uid=0
+  gpioint _SB.GPI0 pin 25 Edge ActiveLow PullUp
+_SB.XHC0 hid=PNP0D10 uid=0
+  mem 0x23000000 +0x400000
+  irq 293 level exclusive
+_SB.DSP0 hid=RKCP7403 uid=0 sta=15
+  mem 0x27d00000 +0x3000
+  mem 0x27d05000 +0x1000
+_SB.GPU0 hid=RKCP7402 uid=0 sta=15
+  mem 0x27800000 +0x20000
+  mem 0x2add3000 +0x1000
+  irq 379 level exclusive
+  irq 380 level exclusive
+  irq 381 level exclusive
+
+[Mcfg.aslc]
+  Revision=01
+
+[Madt.aslc]
+  Revision=04
+  Subtable Type=0B [Generic Interrupt Controller]  Length=50  Flags (decoded below)=00000001  Performance Interrupt=00000020  Base Address=000000002A702000  Virtual GIC Base Address=000000002A706000  Hypervisor GIC Base Address=000000002A704000  Virtual GIC Interrupt=00000019
+  Subtable Type=0B [Generic Interrupt Controller]  Length=50  CPU Interface Number=00000001  Processor UID=00000001  Flags (decoded below)=00000001  Performance Interrupt=00000021  Base Address=000000002A702000  Virtual GIC Base Address=000000002A706000  Hypervisor GIC Base Address=000000002A704000  Virtual GIC Interrupt=00000019  ARM MPIDR=0000000000000001
+  Subtable Type=0B [Generic Interrupt Controller]  Length=50  CPU Interface Number=00000002  Processor UID=00000002  Flags (decoded below)=00000001  Performance Interrupt=00000022  Base Address=000000002A702000  Virtual GIC Base Address=000000002A706000  Hypervisor GIC Base Address=000000002A704000  Virtual GIC Interrupt=00000019  ARM MPIDR=0000000000000002
+  Subtable Type=0B [Generic Interrupt Controller]  Length=50  CPU Interface Number=00000003  Processor UID=00000003  Flags (decoded below)=00000001  Performance Interrupt=00000023  Base Address=000000002A702000  Virtual GIC Base Address=000000002A706000  Hypervisor GIC Base Address=000000002A704000  Virtual GIC Interrupt=00000019  ARM MPIDR=0000000000000003
+  Subtable Type=0B [Generic Interrupt Controller]  Length=50  CPU Interface Number=00000004  Processor UID=00000004  Flags (decoded below)=00000001  Performance Interrupt=00000024  Base Address=000000002A702000  Virtual GIC Base Address=000000002A706000  Hypervisor GIC Base Address=000000002A704000  Virtual GIC Interrupt=00000019  ARM MPIDR=0000000000000100  Efficiency Class=01
+  Subtable Type=0B [Generic Interrupt Controller]  Length=50  CPU Interface Number=00000005  Processor UID=00000005  Flags (decoded below)=00000001  Performance Interrupt=00000025  Base Address=000000002A702000  Virtual GIC Base Address=000000002A706000  Hypervisor GIC Base Address=000000002A704000  Virtual GIC Interrupt=00000019  ARM MPIDR=0000000000000101  Efficiency Class=01
+  Subtable Type=0B [Generic Interrupt Controller]  Length=50  CPU Interface Number=00000006  Processor UID=00000006  Flags (decoded below)=00000001  Performance Interrupt=00000026  Base Address=000000002A702000  Virtual GIC Base Address=000000002A706000  Hypervisor GIC Base Address=000000002A704000  Virtual GIC Interrupt=00000019  ARM MPIDR=0000000000000102  Efficiency Class=01
+  Subtable Type=0B [Generic Interrupt Controller]  Length=50  CPU Interface Number=00000007  Processor UID=00000007  Flags (decoded below)=00000001  Performance Interrupt=00000027  Base Address=000000002A702000  Virtual GIC Base Address=000000002A706000  Hypervisor GIC Base Address=000000002A704000  Virtual GIC Interrupt=00000019  ARM MPIDR=0000000000000103  Efficiency Class=01
+  Subtable Type=0C [Generic Interrupt Distributor]  Length=18  Base Address=000000002A701000  Version=02
+
+[Fadt.aslc]
+  Revision=06  PM Profile=02  Boot Flags (decoded below)=0008  Flags (decoded below)=00100021
+  ARM Flags (decoded below)=0001  FADT Minor Revision=03
+
+[Facs.aslc]
+  Length=00000040  Version=02
+
+[Gtdt.aslc]
+  Revision=02  Counter Block Address=FFFFFFFFFFFFFFFF  Secure EL1 Interrupt=0000001D  EL1 Flags (decoded below)=00000002  Non-Secure EL1 Interrupt=0000001E  NEL1 Flags (decoded below)=00000002  Virtual Timer Interrupt=0000001B  VT Flags (decoded below)=00000002  Non-Secure EL2 Interrupt=0000001A  NEL2 Flags (decoded below)=00000002  Counter Read Block Address=FFFFFFFFFFFFFFFF
+
+[Spcr.aslc]
+  Revision=02  Interface Type=12
+  Bit Width=20  Encoded Access Width=03  Address=000000002AD40000  Interrupt Type=08  Interrupt=0000006C  Stop Bits=01  Terminal Type=02  PCI Device ID=FFFF  PCI Vendor ID=FFFF
+
+[Dbg2.aslc]
+  Info Offset=0000002C  Info Count=00000001  Length=0028  Register Count=01  Namepath Length=0002  Namepath Offset=0026  Port Type=8000  Port Subtype=0012  Base Address Offset=0016  Address Size Offset=0022
+  Bit Width=20  Encoded Access Width=03  Address=000000002AD40000  Address Size=00001000  Namepath="."
+
+[Pptt.aslc]
+  Revision=01
+  Length=14  Flags (decoded below)=00000003  ACPI Processor ID=00000008
+  Length=18  Flags (decoded below)=00000002  Parent=00000024  ACPI Processor ID=00000009  Private Resource Number=00000001
+  Private Resource=00000178
+  Length=18  Flags (decoded below)=00000002  Parent=00000024  ACPI Processor ID=0000000A  Private Resource Number=00000001
+  Private Resource=000001C0
+  Length=1C  Flags (decoded below)=00000002  Parent=00000038  Private Resource Number=00000002
+  Private Resource=00000148
+  Private Resource=00000160
+  Length=1C  Flags (decoded below)=00000002  Parent=00000038  ACPI Processor ID=00000001  Private Resource Number=00000002
+  Private Resource=00000148
+  Private Resource=00000160
+  Length=1C  Flags (decoded below)=00000002  Parent=00000038  ACPI Processor ID=00000002  Private Resource Number=00000002
+  Private Resource=00000148
+  Private Resource=00000160
+  Length=1C  Flags (decoded below)=00000002  Parent=00000038  ACPI Processor ID=00000003  Private Resource Number=00000002
+  Private Resource=00000148
+  Private Resource=00000160
+  Length=1C  Flags (decoded below)=00000002  Parent=00000050  ACPI Processor ID=00000004  Private Resource Number=00000002
+  Private Resource=00000190
+  Private Resource=000001A8
+  Length=1C  Flags (decoded below)=00000002  Parent=00000050  ACPI Processor ID=00000005  Private Resource Number=00000002
+  Private Resource=00000190
+  Private Resource=000001A8
+  Length=1C  Flags (decoded below)=00000002  Parent=00000050  ACPI Processor ID=00000006  Private Resource Number=00000002
+  Private Resource=00000190
+  Private Resource=000001A8
+  Length=1C  Flags (decoded below)=00000002  Parent=00000050  ACPI Processor ID=00000007  Private Resource Number=00000002
+  Private Resource=00000190
+  Private Resource=000001A8
+  Subtable Type=01  Length=18  Flags (decoded below)=0000007F  Next Level of Cache=00000178  Size=00008000  Number of Sets=00000080  Associativity=04  Attributes=02  Line Size=0040
+  Subtable Type=01  Length=18  Flags (decoded below)=0000007F  Next Level of Cache=00000178  Size=00008000  Number of Sets=00000100  Associativity=02  Attributes=04  Line Size=0040
+  Subtable Type=01  Length=18  Flags (decoded below)=0000007F  Size=00080000  Number of Sets=00000200  Associativity=10  Attributes=0A  Line Size=0040
+  Subtable Type=01  Length=18  Flags (decoded below)=0000007F  Next Level of Cache=000001C0  Size=00008000  Number of Sets=00000100  Associativity=02  Attributes=02  Line Size=0040
+  Subtable Type=01  Length=18  Flags (decoded below)=0000007F  Next Level of Cache=000001C0  Size=0000C000  Number of Sets=00000100  Associativity=03  Attributes=04  Line Size=0040
+  Subtable Type=01  Length=18  Flags (decoded below)=0000007F  Size=00100000  Number of Sets=00000400  Associativity=10  Attributes=0A  Line Size=0040
+
+[Csrt.aslc]
+  Length=0000003C  Vendor ID=50434B52  Device ID=0A40  Revision=0001  Major Version=0024  MMIO Base Address Low=00000002  GSI Interrupt=2ACC0000  Base Request Line=0020  Max Block Size=0000004D  Length=00000024  Type=0002  ResourceInfo=43 53 52 54 60 00 00 00 00 57 52 4B 43 50 20 20 /* CSRT`....WRKCP   */\
+
+[CpuIdle.asl]
+_SB.ATMR hid=RKCP0A40 uid=0
+
+[CpuIdleWfi.asl]
+_SB.ATMR hid=RKCP0A40 uid=0
+
+[Npu.asl]
+_SB.NPU0 hid=RKCP3576 uid=0
+  mem 0x27700000 +0x10000
+  irq 279 level exclusive
+  irq 280 level exclusive
+
+[Vdec.asl]
+_SB.VDEC hid=RKCP0383 uid=0
+
+[PwrKey.asl]
+_SB.I2C1.PWRK hid=RKCP806B uid=0
+  i2c _SB.I2C1 at 0x23 100000 Hz
+  gpioint _SB.GPI0 pin 6 Level ActiveLow PullUp
+
+[AdcKeys.asl]
+_SB.ADC0 hid=RKCP0ADC uid=0
+  mem 0x2ae00000 +0x10000
+  irq 156 level exclusive

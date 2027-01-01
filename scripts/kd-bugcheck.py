@@ -601,7 +601,7 @@ def _term_value(tok, rep):
             raise ValueError(f"{tok}: the frame-pointer chain has {len(chain)} frames")
         return chain[k - 1][0]
     if t[:1] == "X" and t[1:].isdigit() and int(t[1:]) <= 30:
-        return ctx.x[int(t[1:])]
+        return (ctx.x + [ctx.fp, ctx.lr])[int(t[1:])]
     raise ValueError(f"unknown term {tok!r}")
 
 
@@ -1182,10 +1182,16 @@ class Engine:
             self.manip(DbgKdGetVersionApi, proc)
 
     def _advance(self, reply, first=False):
+        req = None
         try:
-            req = next(self.flow) if first else self.flow.send(reply)
-        except StopIteration as stop:
-            self._report(stop.value)
+            try:
+                req = next(self.flow) if first else self.flow.send(reply)
+            except StopIteration as stop:
+                self._report(stop.value)
+        except Exception as ex:                           # noqa: BLE001
+            self.log(f"  [dump] stopped by {type(ex).__name__}: {ex}")
+        if req is None:
+            # Also after an error: the target waits for the continue.
             self.flow = None
             self.pending = None
             self.send_continue(self.flow_proc)

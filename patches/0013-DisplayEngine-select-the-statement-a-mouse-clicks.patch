@@ -128,7 +128,7 @@ index 503dfef0fc..ce94f25c10 100644
  /**
    Get question id info from the input opcode header.
  
-@@ -3482,6 +3561,33 @@ UiDisplayMenu (
+@@ -3482,6 +3561,34 @@ UiDisplayMenu (
            break;
          }
  
@@ -151,6 +151,7 @@ index 503dfef0fc..ce94f25c10 100644
 +          AdjustDateAndTimePosition (TRUE, &Link);
 +          if (Link != NewPos) {
 +            NewPos      = Link;
++            NewLine     = TRUE;
 +            ControlFlag = CfRefreshHighLight;
 +            break;
 +          }

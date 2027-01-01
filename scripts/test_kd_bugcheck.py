@@ -10,10 +10,16 @@ through --offline mode, which must reach the same verdict.
 """
 import importlib.util
 import os
+import pty
+import select
 import struct
+import subprocess
 import sys
 import tempfile
+import time
+import tty
 import unittest
+import unittest.mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 _spec = importlib.util.spec_from_file_location("kdb", os.path.join(HERE, "kd-bugcheck.py"))
@@ -320,6 +326,33 @@ class ProtocolTests(unittest.TestCase):
         self.assertEqual(len(t.continues), n + 1)
 
 
+class ListenTests(unittest.TestCase):
+    def test_continue_status_is_where_the_target_reads_it(self):
+        ours, theirs = pty.openpty()
+        tty.setraw(theirs)
+        with tempfile.TemporaryDirectory() as d:
+            child = subprocess.Popen(
+                [sys.executable, os.path.join(HERE, "kd-listen.py"), os.ttyname(theirs),
+                 os.path.join(d, "raw.bin")], cwd=d, stdout=subprocess.DEVNULL)
+            try:
+                os.write(ours, kdb.frame_data(kdb.PT_STATE_CHANGE64, kdb.INITIAL_PACKET_ID,
+                                              FakeTarget().exception(0x00007FF830000000)))
+                framer, found, end = kdb.Framer(), None, time.monotonic() + 10
+                while found is None and time.monotonic() < end:
+                    if select.select([ours], [], [], 0.2)[0]:
+                        for p in framer.feed(os.read(ours, 4096)):
+                            if not isinstance(p, str) and not p.ctrl and p.ptype == kdb.PT_MANIPULATE:
+                                found = p.payload
+            finally:
+                child.kill()
+                child.wait()
+                os.close(ours)
+                os.close(theirs)
+        self.assertIsNotNone(found)
+        self.assertEqual(struct.unpack_from("<I", found, 0)[0], kdb.DbgKdContinueApi2)
+        self.assertEqual(struct.unpack_from("<I", found, 0x10)[0], kdb.DBG_EXCEPTION_NOT_HANDLED)
+
+
 class BugcheckTests(unittest.TestCase):
     def run_bugcheck(self, reads=(), **kw):
         t = FakeTarget(**kw)
@@ -379,6 +412,27 @@ class BugcheckTests(unittest.TestCase):
         self.assertIn("read P3+:4: expression ends early", out)
         self.assertIn("read Q1:4: unknown term 'Q1'", out)
         self.assertEqual(t.continues, [kdb.DBG_CONTINUE] * 3)
+
+    def test_read_x29_and_x30(self):
+        t, eng, log = self.run_bugcheck(reads=["X29+0x40:8", "X30-4:4", "X31:8"])
+        out = text(log)
+        self.check_report(out)
+        self.assertIn(f"read X29+0x40:8 = 0x{S + 0x40:016x}, 8 bytes", out)
+        self.assertIn(f"read X30-4:4 = 0x{LR - 4:016x}, 4 bytes", out)
+        self.assertIn("read X31:8: unknown term 'X31'", out)
+        self.assertEqual(t.continues, [kdb.DBG_CONTINUE] * 3)
+
+    def test_error_in_the_dump_lets_the_target_go(self):
+        def fail(*_):
+            raise IndexError("from the test")
+
+        for name in ("walk_modules", "format_report"):      # while reading, and at the end
+            with self.subTest(name), unittest.mock.patch.object(kdb, name, fail):
+                t, eng, log = self.run_bugcheck()
+                self.assertIn("[dump] stopped by IndexError: from the test", text(log))
+                self.assertIsNone(eng.flow)
+                self.assertIsNone(eng.pending)
+                self.assertEqual(t.continues, [kdb.DBG_CONTINUE] * 3)
 
     def test_read_spec_parse(self):
         self.assertEqual(kdb.parse_read_spec("P2-0x40:0x80"), ("P2-0x40", 0x80))

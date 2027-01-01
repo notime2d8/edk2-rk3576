@@ -41,11 +41,10 @@ trap 'rm -rf "$WORK"' EXIT
 
 step "Assembling the FIT payload"
 
-BL31=""
-for cand in "$ROOT/binaries/bl31.elf" "$ROOT/binaries/rk3576_bl31_vendor.elf"; do
-    [ -f "$cand" ] && BL31="$cand" && break
-done
-[ -n "$BL31" ] || die "no BL31 in binaries/"
+# Only the open-source BL31: Rockchip's may keep a secure pool at the top of
+# DRAM, which Rk3576Mem.c hands to the OS.
+BL31="$ROOT/binaries/bl31.elf"
+[ -f "$BL31" ] || die "no binaries/bl31.elf"
 info "BL31: $(basename "$BL31")"
 
 ( cd "$WORK" && python3 "$ROOT/scripts/lib/extractbl31.py" "$BL31" >/dev/null )
@@ -75,11 +74,11 @@ info "BL31 entry: $BL31_ENTRY"
 # The EDK2 payload goes into the FIT uncompressed on every boot medium.
 #
 # The SD/eMMC path used to pass --gzip-edk2 here, on the theory that the SPL's
-# MMC DMA could not move a 13 MB payload.  That option only wrote
+# MMC DMA could not move such a payload.  That option only wrote
 # compression = "gzip" into the ITS; the data was never compressed.  The image
 # booted because the SPLs in binaries/ are built without CONFIG_SPL_GZIP and
 # copy a payload as it is whatever the label says: the SPL has been loading
-# 13 MB over MMC all along.  An SPL built with gzip support would have tried
+# all of it over MMC all along.  An SPL built with gzip support would have tried
 # to inflate raw data and failed.  Found 2026-11-12 on the TaishanPi 3M.
 #
 # On SD and eMMC the UEFI variable store travels inside the FIT as the image
@@ -163,19 +162,33 @@ ok "FIT image: $((FIT_SIZE / 1024)) KB"
 # 2026.07-rc3.  That made the comparison invalid, and on the display path specifically,
 # because the SPL is what leaves DCLK_VOP0 set up.
 IDBLOCK=""
-for cand in "$OUTDIR/idbloader.img" \
-            ${IDBLOCK_OVERRIDE:+"$ROOT/$IDBLOCK_OVERRIDE"} \
-            "$ROOT/binaries/idblock_mainline.bin"; do
-    [ -f "$cand" ] && IDBLOCK="$cand" && break
-done
-[ -n "$IDBLOCK" ] || die "no idblock (SPL) found"
+if [ "${SPL_RK3576_SD_BOOST:-0}" = 1 ]; then
+    IDBLOCK="$OUTDIR/idbloader-sd-boost.img"
+    [ -f "$IDBLOCK" ] || die "run scripts/build-spl.sh $BOARD to build the SD-boost idblock"
+else
+    for cand in "$OUTDIR/idbloader.img" \
+                ${IDBLOCK_OVERRIDE:+"$ROOT/$IDBLOCK_OVERRIDE"} \
+                "$ROOT/binaries/idblock_mainline.bin"; do
+        [ -f "$cand" ] && IDBLOCK="$cand" && break
+    done
+    [ -n "$IDBLOCK" ] || die "no idblock (SPL) found"
 
+    if [ -n "${IDBLOCK_OVERRIDE:-}" ] && [ "$IDBLOCK" != "$ROOT/$IDBLOCK_OVERRIDE" ] \
+       && [ "$IDBLOCK" = "$ROOT/binaries/idblock_mainline.bin" ]; then
+        warn "$BOARD pins $IDBLOCK_OVERRIDE but it is missing; falling back to the"
+        warn "generic SPL.  Anything you compare this image against is not a control."
+    fi
+fi
+if [ "$BOOT_MEDIUM" = sdcard ]; then
+    [ "$(stat -c%s "$IDBLOCK")" -le $((0x800000 - 0x8000)) ] || die "idblock overlaps FIT"
+fi
 SPL_VER="$(strings -n 20 "$IDBLOCK" | grep -o 'U-Boot SPL [0-9][^ ]*' | head -1 || true)"
 info "idblock: ${IDBLOCK##*/}  (${SPL_VER:-no version string})"
-if [ -n "${IDBLOCK_OVERRIDE:-}" ] && [ "$IDBLOCK" != "$ROOT/$IDBLOCK_OVERRIDE" ] \
-   && [ "$IDBLOCK" = "$ROOT/binaries/idblock_mainline.bin" ]; then
-    warn "$BOARD pins $IDBLOCK_OVERRIDE but it is missing; falling back to the"
-    warn "generic SPL.  Anything you compare this image against is not a control."
+if [ -n "${SPL_UBOOT_TAG:-}" ] && [ -n "$SPL_VER" ]; then
+    case "$SPL_VER" in
+        "U-Boot SPL ${SPL_UBOOT_TAG#v}"*) ;;
+        *) warn "$BOARD pins U-Boot $SPL_UBOOT_TAG; run scripts/build-spl.sh $BOARD for a loader of that version" ;;
+    esac
 fi
 
 step "Writing $OUT_IMG"
@@ -208,6 +221,9 @@ print(0x800000 + start, size)
 PY
     )"
     read -r NVS_OFF NVS_SIZE <<<"$NVS_OFF"
+    # Where every earlier image has it: an update writes up to here and the
+    # settings on the card stay (gen_fit_its.py, NVDATA_OFFSET).
+    [ "$NVS_OFF" -eq $((0x1550000)) ] || die "the NV store moved to $(printf '0x%X' "$NVS_OFF")"
     LEFT="$(dd if="$OUT_IMG" bs=64K iflag=skip_bytes,count_bytes \
                skip="$NVS_OFF" count="$NVS_SIZE" status=none | tr -d '\377' | wc -c)"
     [ "$LEFT" -eq 0 ] || die "NV store on the image is not erased ($LEFT bytes are not 0xFF)"

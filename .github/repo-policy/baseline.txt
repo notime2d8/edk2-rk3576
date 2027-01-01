@@ -3,7 +3,6 @@
 Platform/ArmSoM/CM5IO/CM5IO.Modules.fdf.inc
 Silicon/Rockchip/Include/Library/errno.h
 Silicon/Rockchip/Include/Library/uboot-env.h
-Silicon/Rockchip/Library/SpiLib/RK806.c
 scripts/build-spl.sh
 scripts/build.sh
 scripts/check-emmc-fit.py

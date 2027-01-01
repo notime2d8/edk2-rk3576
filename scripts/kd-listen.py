@@ -41,9 +41,8 @@ def send_ctrl(ptype, pid):
 DbgKdContinueApi2 = 0x0000313C
 DBG_CONTINUE      = 0x00010002
 DBG_EXCEPTION_NOT_HANDLED = 0x80010001
-MANIPULATE_SIZE   = 56          # sizeof(DBGKD_MANIPULATE_STATE64); not verified
-                                # for ARM64.  If continue is ignored, this is
-                                # the first thing to doubt.
+MANIPULATE_SIZE   = 56          # sizeof(DBGKD_MANIPULATE_STATE64); its union is
+                                # at 0x10
 out_id = INITIAL_PACKET_ID
 
 last_sent = None          # for RESEND; see the control handler
@@ -59,7 +58,7 @@ def send_data(ptype, payload):
 def send_continue(processor, status=DBG_CONTINUE):
     pl = bytearray(MANIPULATE_SIZE)
     struct.pack_into("<IHHi", pl, 0, DbgKdContinueApi2, 0, processor, 0)
-    struct.pack_into("<I", pl, 12, status)
+    struct.pack_into("<I", pl, 0x10, status)
     send_data(2, bytes(pl))
 
 STATUS_NOT_IMPLEMENTED = 0xC0000002

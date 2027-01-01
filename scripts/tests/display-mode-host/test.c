@@ -1,13 +1,12 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
 /*
  * The Display Mode of the setup menu over several starts: a variable store,
- * the migration (DisplayModeMigrate.h), and the picture that comes out of it
+ * the default for a mode that is not there, and the picture that comes out of it
  * with the monitor's EDID (EdidLimits.h) and the policy (DisplayPolicy.h).
  * start () does what InitializeDisplayVariables and GetSupportedDisplayModes do.
  */
 #include <stdio.h>
 #include <string.h>
-#include "../../../Silicon/Rockchip/RK3576/Drivers/RK3576Dxe/DisplayModeMigrate.h"
 #include "../../../Silicon/Rockchip/Drivers/LcdGraphicsOutputDxe/EdidLimits.h"
 #include "../../../Silicon/Rockchip/Drivers/LcdGraphicsOutputDxe/DisplayPolicy.h"
 
@@ -30,22 +29,12 @@ static int fails, checks;
 #define MSMALL  0u      /* 640x480 */
 
 /* The variable store: size 0 is "not there". */
-struct store { unsigned mode, mode_size, version, version_size; int refuse_mode, refuse_version; };
+struct store { unsigned mode, mode_size; };
 
-static void migrate(struct store *s, unsigned def)
+/* A stored mode is the user's, whatever the default is. */
+static void seed(struct store *s, unsigned def)
 {
-    DISPLAY_MODE_STORED st = {
-        .HaveMode = s->mode_size == 4, .Mode = s->mode, .Default = def,
-        .HaveVersion = s->version_size != 0, .VersionValid = s->version_size == 1, .Version = s->version,
-    };
-    DISPLAY_MODE_ACTION a = DisplayModeMigrate(&st);
-    int ok = 1;
-
-    if (a.WriteDefault) {
-        ok = !s->refuse_mode;
-        if (ok) { s->mode = def; s->mode_size = 4; }
-    }
-    if (a.WriteVersion && ok && !s->refuse_version) { s->version = DISPLAY_MODE_VERSION; s->version_size = 1; }
+    if (s->mode_size != 4) { s->mode = def; s->mode_size = 4; }
 }
 
 static const struct { unsigned id, vic, w, h, khz; } modes[] = {
@@ -87,7 +76,7 @@ static struct picture picture(const struct store *s, const struct monitor *m)
     return (struct picture){ want.Width, want.Height, src != DSP_MODE_NONE };
 }
 
-static struct picture start(struct store *s, const struct monitor *m) { migrate(s, NATIVE); return picture(s, m); }
+static struct picture start(struct store *s, const struct monitor *m) { seed(s, NATIVE); return picture(s, m); }
 
 /* EDIDs */
 static void dtd(unsigned char *d, unsigned w, unsigned h, unsigned khz, int interlaced)
@@ -122,61 +111,31 @@ int main(void)
     /* 1. A new variable store. */
     s = (struct store){ 0 };
     p = start(&s, &qhd);
-    CHECK(s.mode == NATIVE && s.mode_size == 4 && s.version == 1, "new store: mode 0x%x version %u", s.mode, s.version);
+    CHECK(s.mode == NATIVE && s.mode_size == 4, "new store: mode 0x%x", s.mode);
     CHECK(p.w == 2560 && p.h == 1440, "new store: %ux%u", p.w, p.h);
 
-    /* 2. The values old firmware stored by itself, and anything else, go once. */
-    static const unsigned old[] = { M1080, M1440, MSMALL, M2160, NATIVE, 0x80000001u, 77 };
-    for (unsigned i = 0; i < sizeof old / sizeof old[0]; i++) {
-        s = (struct store){ .mode = old[i], .mode_size = 4 };
-        p = start(&s, &fhd);
-        CHECK(s.mode == NATIVE && s.version == 1 && p.w == 1920, "old 0x%x: mode 0x%x", old[i], s.mode);
-
-        /* 3. The user chooses; it stays, start after start. */
-        s.mode = M1080;
+    /* 2. A stored mode stays, start after start. */
+    static const unsigned stored[] = { M1080, M1440, NATIVE };
+    for (unsigned i = 0; i < sizeof stored / sizeof stored[0]; i++) {
+        s = (struct store){ .mode = stored[i], .mode_size = 4 };
         for (int n = 0; n < 3; n++) {
             p = start(&s, &qhd);
-            CHECK(s.mode == M1080 && p.w == 1920 && p.h == 1080, "choice, start %d: 0x%x %ux%u", n, s.mode, p.w, p.h);
+            CHECK(s.mode == stored[i] && p.w == (stored[i] == M1080 ? 1920u : 2560u), "stored 0x%x, start %d: 0x%x %ux%u", stored[i], n, s.mode, p.w, p.h);
         }
-        s.mode = NATIVE;
-        p = start(&s, &qhd);
-        CHECK(s.mode == NATIVE && p.w == 2560, "back to native: 0x%x", s.mode);
     }
 
-    /* 4. A version from a later firmware: the choice and the mark stay. */
-    static const struct { unsigned v, size; } marks[] = { { 2, 1 }, { 255, 1 }, { 1, 1 }, { 9, 4 }, { 1, 2 } };
-    for (unsigned i = 0; i < sizeof marks / sizeof marks[0]; i++) {
-        s = (struct store){ .mode = M1080, .mode_size = 4, .version = marks[i].v, .version_size = marks[i].size };
-        start(&s, &qhd); p = start(&s, &qhd);
-        CHECK(s.mode == M1080 && p.w == 1920, "version %u size %u: mode 0x%x", marks[i].v, marks[i].size, s.mode);
-        CHECK(s.version == marks[i].v && s.version_size == marks[i].size, "version %u overwritten", marks[i].v);
-    }
-    /* Version 0 has migrated nothing. */
-    s = (struct store){ .mode = M1440, .mode_size = 4, .version = 0, .version_size = 1 };
-    start(&s, &fhd);
-    CHECK(s.mode == NATIVE && s.version == 1, "version 0: 0x%x %u", s.mode, s.version);
-
-    /* A mode variable of another size is no mode, with or without the mark. */
-    s = (struct store){ .mode = M1080, .mode_size = 1, .version = 1, .version_size = 1 };
+    /* 3. A mode variable of another size is no mode. */
+    s = (struct store){ .mode = M1080, .mode_size = 1 };
     start(&s, &qhd);
     CHECK(s.mode == NATIVE && s.mode_size == 4, "damaged mode kept");
 
-    /* A write that is refused: no mark without the default, and nothing worse than doing it again. */
-    s = (struct store){ .mode = M1440, .mode_size = 4, .refuse_mode = 1 };
-    start(&s, &fhd);
-    CHECK(s.version_size == 0, "marked although the old mode is still there");
-    s.refuse_mode = 0; start(&s, &fhd);
-    CHECK(s.mode == NATIVE && s.version == 1, "second try");
-
-    /* A board with a fixed default: Native, chosen by the user, stays too. */
+    /* 4. Native stays on a board with a fixed default. */
     s = (struct store){ .mode = NATIVE, .mode_size = 4 };
-    migrate(&s, M1080);
-    CHECK(s.mode == M1080, "fixed default not taken once");
-    s.mode = NATIVE; migrate(&s, M1080);
+    seed(&s, M1080);
     CHECK(s.mode == NATIVE, "Native undone on a board with a fixed default");
 
     /* 5. Nobody there: the stored choice survives and is used as far as the link goes. */
-    s = (struct store){ .mode = M1440, .mode_size = 4, .version = 1, .version_size = 1 };
+    s = (struct store){ .mode = M1440, .mode_size = 4 };
     p = start(&s, &none);
     CHECK(s.mode == M1440 && p.gop && p.w == 2560, "headless: 0x%x %ux%u", s.mode, p.w, p.h);
     s.mode = M2160;                         /* needs HDMI 2.0, which nobody announced */

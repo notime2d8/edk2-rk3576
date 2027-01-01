@@ -8,7 +8,9 @@
 #   none   nobody, and that is all right
 #
 ACPI0007  inbox: processor
+ACPI000E  inbox: time and alarm device
 ACPI0010  inbox: processor container
+ACPI0011  inbox: volume buttons
 AMZN0001  woa rk3576-null: PCIe root port registers, named only
 ARMH0330  woa pl330dma
 HISI0031  woa rk3576-null: debug UART, named only
@@ -22,7 +24,14 @@ PRP0001   none: for Linux, which goes by "compatible"
 RKCP0161  inbox: SATA (storahci, by its class code)
 RKCP0383  woa vdpu383
 RKCP0806  woa rk3576-null: RK806 PMIC, named only
+RKCP0A12  woa vitatouch: RG Vita Pro touch screen
+RKCP0A17  woa vitapad: RG Vita Pro gamepad
+RKCP0A18  woa vitaacc: RG Vita Pro motion sensor
+RKCP0A19  woa vitabatt: RG Vita Pro battery
+RKCP0A1A  woa vitausbc: RG Vita Pro USB-C port
+RKCP0A40  woa HalExtRk3576Timer: always-on timer
 RKCP0ADC  woa rk3xsaradc
+RKCP0CF1  woa vitacpufreq: RG Vita Pro processor and GPU speed
 RKCP0D40  woa dwcsdhc: eMMC
 RKCP0510  woa rkvenc: optional driver, off in setup by default
 RKCP1ED0  woa rkled
@@ -45,3 +54,4 @@ RKCP8388  woa es8323
 RKCP9271  woa gt9271
 RKCPFE2C  woa dwcmshc: SD card
 RKCPFE2D  woa dwcmshc: SDIO
+RKCP8852  woa rtkh5bt: Realtek Bluetooth on a UART

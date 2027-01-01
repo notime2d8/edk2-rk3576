@@ -419,6 +419,10 @@ class Driver:
         for text in self.texts:
             if pcd:
                 for m in re.finditer(r"\bPcdSet(\w+?)S?\s*\(\s*%s\s*,([^;]*)\)\s*;" % pcd, text):
+                    # the options a board fixes on (PcdSetupFixedOn, ConfigTable.c)
+                    if re.search(r"\b(case\s+\w+|default)\s*:\s*Status\s*=\s*$", text[:m.start()][-80:]) \
+                            and not int(board.pcd("PcdSetupFixedOn") or "0", 0):
+                        continue
                     out.append(self.argument(board, text, m.start(), m[2].split(",")[-1] if m[1] == "Ptr" else m[2], member))
                 if re.search(r'\b\w+\s*\(\s*L"%s"\s*,\s*%s\s*\)' % (name, pcd), text):
                     out.append(self.pcd(board, pcd))        # a macro that sets the PCD to itself

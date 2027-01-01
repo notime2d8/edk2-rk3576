@@ -236,7 +236,8 @@ static void check_dsi(const char *name, const void *out, const FDT_PLATFORM_FIXU
 {
     int panel;
     int dsi = FdtFindDsiWithPanel(out, &panel);
-    if (dsi < 0)
+    /* a board whose firmware knows no panel leaves the tree's as it is */
+    if (dsi < 0 || !cfg->HaveDsiPanel)
         return;
     int want_dsi = cfg->DsiAttached && !cfg->ForceGop;
     CHECK(!strcmp(status_of(out, dsi), want_dsi ? "okay" : "disabled"), "%s: DSI host %s", name, status_of(out, dsi));

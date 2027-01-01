@@ -2,14 +2,14 @@ name: build
 
 on:
   push:
-    branches: [main]
+    branches: [main, rg-vita-pro]
   pull_request:
   workflow_dispatch:
     inputs:
       boards:
         description: 'Boards, as a JSON list'
         type: string
-        default: '["cm5io", "rock4d", "tspi3m"]'
+        default: '["vitapro"]'
       options:
         description: 'Options of scripts/build.sh for a test build, such as --usb-disk'
         type: string
@@ -30,6 +30,8 @@ jobs:
       - uses: actions/checkout@v4
       - name: USB PD / DP Alt Mode messages (UsbPdDp.h)
         run: make -C scripts/tests/usbpd-host run
+      - name: RG Vita Pro charging, USB PD and DisplayPort (BatteryRuntimeDxe)
+        run: make -C Platform/Anbernic/VitaPro/Drivers/BatteryRuntimeDxe/tests/pd-host run
       - name: Windows BCD reader (WindowsBcd.h)
         run: make -C scripts/tests/bcd-host run
       - name: Boot progress bar spans the screen (BootProgress.h)
@@ -64,11 +66,10 @@ jobs:
     runs-on: ubuntu-24.04-arm
     strategy:
       fail-fast: false
-      # CM5-IO is the board most of the current work happens on and it had no
-      # CI at all before the restructure, only ROCK 4D and a NanoPi target
-      # that is no longer in this tree.
+      # The board this repository is about.  A run started by hand can name
+      # others (the input "boards").
       matrix:
-        board: ${{ fromJSON(inputs.boards || '["cm5io", "rock4d", "tspi3m"]') }}
+        board: ${{ fromJSON(inputs.boards || '["vitapro"]') }}
         # A run started by hand also builds EDK2's DEBUG target.  Those
         # images are an artifact of their own (<board>-debug); every job
         # below works on the RELEASE ones.

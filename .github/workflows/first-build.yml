@@ -12,6 +12,7 @@ on:
       - 'scripts/setup-host.sh'
       - 'scripts/fetch-linux-dt.sh'
       - 'scripts/build.sh'
+      - 'scripts/build-spl.sh'
       - 'scripts/package.sh'
       - 'patches/apply.sh'
       - '.github/workflows/first-build.yml'
@@ -21,6 +22,7 @@ on:
       - 'scripts/setup-host.sh'
       - 'scripts/fetch-linux-dt.sh'
       - 'scripts/build.sh'
+      - 'scripts/build-spl.sh'
       - 'scripts/package.sh'
       - 'patches/apply.sh'
       - '.github/workflows/first-build.yml'
@@ -45,6 +47,7 @@ jobs:
       - run: yes | scripts/setup-host.sh
       - name: A second time, as after a git pull
         run: scripts/setup-host.sh < /dev/null
-      - run: scripts/build.sh tspi3m
-      - run: scripts/package.sh tspi3m
-      - run: ls -l out/TaishanPi3M/TaishanPi3M-emmc.img
+      - run: scripts/build.sh vitapro
+      - run: scripts/build-spl.sh vitapro
+      - run: scripts/package.sh vitapro
+      - run: ls -l out/VitaPro/VitaPro-sdcard.img

@@ -5,34 +5,35 @@ Patch a generated Conf/tools_def.txt so EDK2 builds with a modern GCC.
 This used to be a heredoc in the middle of the build script.  It is a
 separate file now so it can be read, diffed and tested on its own.
 
-Three fixes, all of them long-standing EDK2-vs-new-GCC problems:
+Build fixes, all of them long-standing EDK2-vs-new-GCC problems:
 
-  1. GCC 10-13 turned a batch of warnings into errors.  The rockchip and
-     TianoCore sources trip several of them; suppress those rather than
-     patching hundreds of call sites.
+  1. Warnings that come from guessing how the code runs are shown, but do
+     not stop the build: EDK2 itself has three, and each GCC finds others.
+     All other warnings stop it.
 
   2. -flto has to go, from CC_FLAGS and from the DLINK_FLAGS group.  With
      LTO on, GCC emits implicit memcpy/memset calls, and EDK2 links no libc.
 
   3. -fstack-protector has to go: EDK2 links no libssp either.
 
+  4. Build the firmware in GNU C17 mode. GCC 15 defaults to C23, where
+     Rockchip's U-Boot compatibility header cannot typedef bool.
+
 Usage:  tools_def_patch.py <path-to-tools_def.txt> <gcc-major-version>
 """
 import re
 import sys
 
-GCC_WARNING_SUPPRESSIONS = (
-    " -Wno-implicit-function-declaration"
-    " -Wno-error=implicit-function-declaration"
-    " -Wno-error=incompatible-pointer-types"
-    " -Wno-error=int-conversion"
-    " -Wno-stringop-overflow"
-    " -Wno-dangling-pointer"
-    " -Wno-use-after-free"
-    " -Wno-array-bounds"
-    " -Wno-maybe-uninitialized"
+GCC_WARNING_FLAGS = (
+    " -Warray-bounds"
+    " -Wno-error=array-bounds"
     " -Wno-error=maybe-uninitialized"
-    " -Wno-uninitialized"
+    " -Wno-error=stringop-overflow"
+)
+# An older GCC refuses the names.
+GCC12_WARNING_FLAGS = (
+    " -Wno-error=dangling-pointer"
+    " -Wno-error=use-after-free"
 )
 
 LTO_DLINK_RE = re.compile(
@@ -43,7 +44,7 @@ LTO_CC_RE = re.compile(r'\s+-flto\b')
 STACK_PROTECTOR_RE = re.compile(r'-fstack-protector(?!-off|-ra)')
 STACK_GUARD_RE = re.compile(r'-mstack-protector-guard=\S+')
 
-CC_FLAGS_RE = re.compile(r'^\s*(RELEASE|DEBUG)_GCC[0-9A-Z]*_AARCH64_CC_FLAGS\s*=')
+GCC_CC_FLAGS_RE = re.compile(r'^\s*(RELEASE|DEBUG)_GCC[0-9A-Z]*_AARCH64_CC_FLAGS\s*=')
 DLINK_FLAGS_RE = re.compile(r'^\s*(RELEASE|DEBUG)_GCC[0-9A-Z]*_AARCH64_DLINK_FLAGS\s*=')
 
 
@@ -51,17 +52,24 @@ def is_aarch64_cc_flags(line):
     return '_AARCH64_CC_FLAGS' in line and 'DEFINE' not in line and '=' in line
 
 
-def patch(lines):
+def patch(lines, gcc_major):
+    flags = GCC_WARNING_FLAGS
+    if gcc_major >= 12:
+        flags += GCC12_WARNING_FLAGS
+
     warnings = no_lto = no_ssp = 0
     out = []
 
     for line in lines:
         s = line.rstrip('\r\n')
 
-        if CC_FLAGS_RE.match(s):
-            if GCC_WARNING_SUPPRESSIONS.split()[0] not in s:
-                s += GCC_WARNING_SUPPRESSIONS
+        if GCC_CC_FLAGS_RE.match(s):
+            if flags.split()[0] not in s:
+                s += flags
                 warnings += 1
+
+        if GCC_CC_FLAGS_RE.match(s) and '-std=' not in s:
+            s += ' -std=gnu17'
 
         if is_aarch64_cc_flags(s) and LTO_CC_RE.search(s):
             s = LTO_CC_RE.sub('', s)
@@ -89,17 +97,17 @@ def main():
     if len(sys.argv) != 3:
         sys.exit(__doc__.strip())
 
-    path, gcc_major = sys.argv[1], sys.argv[2]
+    path, gcc_major = sys.argv[1], int(sys.argv[2].split('.')[0])
 
     with open(path) as f:
         lines = f.readlines()
 
-    out, warnings, no_lto, no_ssp = patch(lines)
+    out, warnings, no_lto, no_ssp = patch(lines, gcc_major)
 
     with open(path, 'w') as f:
         f.writelines(out)
 
-    print("  GCC%s warnings: %d | no-LTO: %d | no-SSP: %d lines patched"
+    print("  GCC%d warnings: %d | no-LTO: %d | no-SSP: %d lines patched"
           % (gcc_major, warnings, no_lto, no_ssp))
 
 

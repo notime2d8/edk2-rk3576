@@ -23,6 +23,7 @@ why = "the driver package has the eMMC driver ready, the firmware describes no e
 cm5io = "Platform/ArmSoM/CM5IO/CM5IO.dsc"
 rock4d = "Platform/Radxa/ROCK4D/ROCK4D.dsc"
 tspi3m = "Platform/LCKFB/TaishanPi3M/TaishanPi3M.dsc"
+vitapro = "Platform/Anbernic/VitaPro/VitaPro.dsc"
 
 # The name of each board in woa-rockchip's board-ids.tsv.
 [driver_boards]

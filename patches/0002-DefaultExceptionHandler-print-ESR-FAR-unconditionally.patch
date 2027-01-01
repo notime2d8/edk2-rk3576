@@ -1,14 +1,23 @@
 --- a/ArmPkg/Library/DefaultExceptionHandlerLib/AArch64/DefaultExceptionHandler.c
 +++ b/ArmPkg/Library/DefaultExceptionHandlerLib/AArch64/DefaultExceptionHandler.c
-@@ -206,6 +206,23 @@
-   CharCount = AsciiSPrint (Buffer, sizeof (Buffer), "\n\n%a Exception at 0x%016lx\n", gExceptionTypeString[ExceptionType], SystemContext.SystemContextAArch64->ELR);
-   SerialPortWrite ((UINT8 *)Buffer, CharCount);
+@@ -192,6 +192,7 @@ DefaultExceptionHandler (
+ {
+   CHAR8   Buffer[MAX_PRINT_CHARS];
+   CHAR16  UnicodeBuffer[MAX_PRINT_CHARS];
++  CHAR16  UnicodeRegisters[MAX_PRINT_CHARS];
+   UINTN   CharCount;
+   INT32   Offset;
+ 
+@@ -210,6 +211,25 @@ DefaultExceptionHandler (
+   // gets reused.
+   UnicodeSPrintAsciiFormat (UnicodeBuffer, MAX_PRINT_CHARS, Buffer);
  
 +  //
 +  // Emit ESR/FAR/SP/LR unconditionally via SerialPortWrite.  The
 +  // DEBUG()-based register dump further down is filtered by
 +  // PcdDebugPrintErrorLevel, so on a RELEASE build the four values that
 +  // actually identify the fault are the ones least likely to survive.
++  // The screen gets them below the line above.
 +  //
 +  CharCount = AsciiSPrint (
 +                Buffer, sizeof (Buffer),
@@ -20,7 +29,16 @@
 +                (SystemContext.SystemContextAArch64->ESR & 0xFC000000) >> 26
 +                );
 +  SerialPortWrite ((UINT8 *)Buffer, CharCount);
++  UnicodeSPrintAsciiFormat (UnicodeRegisters, MAX_PRINT_CHARS, Buffer);
 +
-   // Prepare a unicode buffer for ConOut, if applicable, in case the buffer
-   // gets reused.
-   UnicodeSPrintAsciiFormat (UnicodeBuffer, MAX_PRINT_CHARS, Buffer);
+   DEBUG_CODE_BEGIN ();
+   CHAR8   *Pdb, *PrevPdb;
+   UINTN   ImageBase;
+@@ -334,6 +354,7 @@ DefaultExceptionHandler (
+   // aren't guaranteed to succeed.
+   if (gST->ConOut != NULL) {
+     gST->ConOut->OutputString (gST->ConOut, UnicodeBuffer);
++    gST->ConOut->OutputString (gST->ConOut, UnicodeRegisters);
+   }
+ 
+   ASSERT (FALSE);

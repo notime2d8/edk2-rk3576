@@ -177,8 +177,8 @@ when_zh = "来不及选择时。"
 [text.CpuMaxFreq]
 what_en = "The fixed CPU clock under Windows. The firmware may ask for it once, on the first start with a screen."
 what_zh = "Windows 下 CPU 的固定频率。第一次带屏幕启动时，固件可能会问一次。"
-when_en = "**Max (2208 / 2016 MHz)** is faster and hotter, only with a running fan. Not tested on a board yet."
-when_zh = "**最高（2208 / 2016 MHz）**更快也更热，只在风扇运转时使用。还没有在板子上测过。"
+when_en = "**Max (2208 / 2016 MHz)** is faster and hotter, only with a running fan."
+when_zh = "**最高（2208 / 2016 MHz）**更快也更热，只在风扇运转时使用。"
 
 [text.GpuRail775]
 what_en = "The GPU supply voltage. The higher one lets the Windows GPU driver run 702 MHz instead of 594 MHz."
@@ -240,6 +240,12 @@ what_zh = "旋转菜单。**默认**按 DSI 屏幕的安装方向显示。不影
 when_en = "The menu is sideways or upside down."
 when_zh = "菜单方向不对时。"
 
+[text.DisplayScale]
+what_en = "The size of the firmware's own menus on a rotated DSI screen."
+what_zh = "旋转的 DSI 屏幕上固件菜单的文字大小。"
+when_en = "The menus are too small to read or to touch."
+when_zh = "菜单太小，看不清或不好点时。"
+
 [text.DisplayBrightness]
 what_en = "The brightness of the DSI screen at start, 10 to 100."
 what_zh = "开机时 DSI 屏幕的亮度，10 到 100。"
@@ -291,10 +297,16 @@ when_zh = "因为显卡驱动，Windows 停止响应或没有画面时：选**�
 [text.AcpiCpuIdleStates]
 what_en = "Lets idle CPU cores power down."
 what_zh = "让空闲的 CPU 核心断电。"
-when_en = "Leave it off: Windows 11 stops with a blue screen (0x5C) when it is on."
-when_zh = "保持禁用：启用后 Windows 11 启动时蓝屏（0x5C）。"
+when_en = "The Vita's Windows image turns it on by itself. Leave it off otherwise: without the timer driver HalExtRk3576Timer Windows 11 stops with a blue screen (0x5C)."
+when_zh = "Vita 的 Windows 映像会自动启用它。其他情况保持禁用：没有定时器驱动 HalExtRk3576Timer 时，Windows 11 启动时蓝屏（0x5C）。"
 
-[text.AcpiNpu]
+[text.AcpiS0LowPowerIdle]
+what_en = "Lets Windows sleep (Modern Standby): the screen goes off and the board uses less power."
+what_zh = "让 Windows 可以睡眠（现代待机）：屏幕关闭，板子更省电。"
+when_en = "Experimental. Leave it off if the board does not wake up."
+when_zh = "实验性。如果板子无法唤醒，请保持禁用。"
+
+[text.NpuPower]
 what_en = "Turns on the AI processor for the Windows NPU driver."
 what_zh = "为 Windows 的 NPU 驱动打开 AI 处理器。"
 when_en = "Disable it if you do not use the NPU and want to save power."
@@ -463,8 +475,8 @@ when_en = "You want another system once, after a restart."
 when_zh = "重启后想进一次另一个系统时。"
 
 [text."Set Time Out Value"]
-what_en = "How long the logo waits for a key. The default is 5 seconds."
-what_zh = "开机标志等待按键的时间，默认 5 秒。"
+what_en = "How long the logo waits for a key. The default is 3 seconds."
+what_zh = "开机标志等待按键的时间，默认 3 秒。"
 when_en = "You miss the moment to enter the menu. The list of systems has its own time in **Boot Settings**."
 when_zh = "来不及进菜单时。系统列表的等待时间在**启动设置**里。"
 

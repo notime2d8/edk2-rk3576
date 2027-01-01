@@ -226,7 +226,7 @@ _SB.RHPX hid=MSFT8000 cid=MSFT8000 uid=1
   Subtable Type=0C [Generic Interrupt Distributor]  Length=18  Base Address=000000002A701000  Version=02
 
 [Fadt.aslc]
-  Revision=06  PM Profile=06  Boot Flags (decoded below)=0008  Flags (decoded below)=00100021
+  Revision=06  PM Profile=02  Boot Flags (decoded below)=0008  Flags (decoded below)=00100021
   ARM Flags (decoded below)=0001  FADT Minor Revision=03
 
 [Facs.aslc]
@@ -237,7 +237,7 @@ _SB.RHPX hid=MSFT8000 cid=MSFT8000 uid=1
 
 [Spcr.aslc]
   Revision=02  Interface Type=12
-  Bit Width=20  Encoded Access Width=03  Address=000000002AD40000  Interrupt Type=08  Interrupt=0000016D  Stop Bits=01  Terminal Type=02  PCI Device ID=FFFF  PCI Vendor ID=FFFF
+  Bit Width=20  Encoded Access Width=03  Address=000000002AD40000  Interrupt Type=08  Interrupt=0000006C  Stop Bits=01  Terminal Type=02  PCI Device ID=FFFF  PCI Vendor ID=FFFF
 
 [Mcfg.aslc]
   Revision=01
@@ -285,8 +285,10 @@ _SB.RHPX hid=MSFT8000 cid=MSFT8000 uid=1
   Subtable Type=01  Length=18  Flags (decoded below)=0000007F  Size=00100000  Number of Sets=00000400  Associativity=10  Attributes=0A  Line Size=0040
 
 [CpuIdle.asl]
+_SB.ATMR hid=RKCP0A40 uid=0
 
 [CpuIdleWfi.asl]
+_SB.ATMR hid=RKCP0A40 uid=0
 
 [Npu.asl]
 _SB.NPU0 hid=RKCP3576 uid=0

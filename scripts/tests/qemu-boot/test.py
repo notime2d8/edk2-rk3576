@@ -762,12 +762,11 @@ for shown, setup in (
 
 # ---- Display Mode: 15 is 1920x1080, 19 is 2560x1440 (VarStoreData.h) ----
 
-def mode(number, version=None):
-    return [("DisplayModePreset", struct.pack("<I", number), FORMSET)] + \
-        ([] if version is None else [("DisplayModeVersion", bytes([version]), FORMSET, NV_BS)])
+def mode(number):
+    return [("DisplayModePreset", struct.pack("<I", number), FORMSET)]
 
 
-@case("display-mode-kept", hdmi=(2560, 1440), systems=2, variables=mode(15, 1))
+@case("display-mode-kept", hdmi=(2560, 1440), systems=2, variables=mode(15))
 def display_mode_kept(m):
     """The user's choice, start after start."""
     m.start()
@@ -778,18 +777,7 @@ def display_mode_kept(m):
     m.expect("FB installed: 1920x1080", timeout=40)
 
 
-@case("display-mode-old", hdmi=(1920, 1080), systems=2, variables=mode(19))
-def display_mode_old(m):
-    """What a firmware before 2026-09-18 stored goes once."""
-    m.start()
-    m.expect(r"Display Mode 0x13 \(stored: 1\) -> default 0x80000000")
-    m.expect("FB installed: 1920x1080")
-    m.expect(PICKER)
-    m.qmp("system_reset")
-    m.expect("FB installed: 1920x1080", timeout=40, refuse="-> default 0x80000000")
-
-
-@case("display-mode-too-large", hdmi=(1920, 1080), systems=2, variables=mode(19, 1))
+@case("display-mode-too-large", hdmi=(1920, 1080), systems=2, variables=mode(19))
 def display_mode_too_large(m):
     """The monitor cannot show it: its own mode, and the choice stays."""
     m.start()

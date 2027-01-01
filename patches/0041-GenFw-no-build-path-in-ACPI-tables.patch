@@ -1,0 +1,22 @@
+From: Notime2d8 <notime2d8@users.noreply.github.com>
+Subject: [PATCH] BaseTools/GenFw: no build path in ACPI tables
+
+An ACPI table keeps the bytes behind it, the debug entry with the full
+path of the file on the build computer among them. Leave that name empty;
+the size stays the same.
+
+diff --git a/BaseTools/Source/C/GenFw/Elf64Convert.c b/BaseTools/Source/C/GenFw/Elf64Convert.c
+index bf4baf05..28cbecfd 100644
+--- a/BaseTools/Source/C/GenFw/Elf64Convert.c
++++ b/BaseTools/Source/C/GenFw/Elf64Convert.c
+@@ -2363,7 +2363,9 @@ WriteDebug64 (
+ 
+   Nb10 = (EFI_IMAGE_DEBUG_CODEVIEW_NB10_ENTRY*)(Dir + 1);
+   Nb10->Signature = CODEVIEW_SIGNATURE_NB10;
+-  strcpy ((char *)(Nb10 + 1), mInImageName);
++  if (mOutImageType != FW_ACPI_IMAGE) {
++    strcpy ((char *)(Nb10 + 1), mInImageName);
++  }
+ }
+ 
+ STATIC
