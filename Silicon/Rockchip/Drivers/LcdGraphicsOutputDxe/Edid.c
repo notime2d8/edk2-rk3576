@@ -484,30 +484,6 @@ EdidGetPreferredModeDetailed (
     Edid = EDID_BLOCK (ConnectorState->Edid, BlockIndex);
 
     if (BlockIndex == 0) {
-      //
-      // Validate EDID block 0 checksum before trusting any DTD data.
-      // All 128 bytes must sum to 0 mod 256. A bad checksum means the
-      // DDC read was corrupted (e.g. due to absent HPD / missing 5V),
-      // so we skip DTD parsing and fall back to the hardcoded mode.
-      //
-      {
-        UINT8  Sum = 0;
-        UINT8  I;
-        for (I = 0; I < EDID_BLOCK_SIZE; I++) {
-          Sum += Edid[I];
-        }
-
-        if (Sum != 0) {
-          DEBUG ((
-            DEBUG_WARN,
-            "%a: Block 0 checksum INVALID (sum=0x%02X): DDC data unreliable, skipping DTD parse\n",
-            __func__,
-            Sum
-            ));
-          continue;
-        }
-      }
-
       DetailedTimings      = ((EDID_BASE *)Edid)->DetailedTimings;
       DetailedTimingsCount = EDID_NUMBER_OF_DETAILED_TIMINGS;
     } else {
@@ -1020,6 +996,22 @@ EdidGetDisplaySinkInfo (
   )
 {
   EFI_STATUS  Status;
+  UINT8       BlockIndex;
+
+  //
+  // Damaged data is not used: without block 0 there is nothing to read, any
+  // other block is left out (its tag becomes 0).
+  //
+  Status = CheckEdidBlock (EDID_BLOCK (ConnectorState->Edid, 0), 0);
+  if (EFI_ERROR (Status)) {
+    return Status;
+  }
+
+  for (BlockIndex = 1; BlockIndex < EDID_GET_BLOCK_COUNT (ConnectorState->Edid); BlockIndex++) {
+    if (EFI_ERROR (CheckEdidBlock (EDID_BLOCK (ConnectorState->Edid, BlockIndex), BlockIndex))) {
+      ZeroMem (EDID_BLOCK (ConnectorState->Edid, BlockIndex), EDID_BLOCK_SIZE);
+    }
+  }
 
   Status = EdidGetFeatures (ConnectorState);
   if (EFI_ERROR (Status)) {
