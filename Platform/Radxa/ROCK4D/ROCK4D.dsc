@@ -38,7 +38,7 @@
   # broke boot (no serial). Need to bisect: SD lib init or RkSdmmcDxe binding
   # likely hangs on RK3576 GPIO/CRU mismatch. Re-enable after debug.
   # ROCK4D / RK3576: SD + eMMC re-enabled now that DEBUG_INFO output is
-  # visible (PcdDebugPropertyMask=0x2F). Drivers route through:
+  # visible (PcdDebugPropertyMask=0x0F). Drivers route through:
   #   SD   : RkSdmmcDxe + DwMmcHcDxe → RkSdmmcPlatformLib (RK3576)
   #   eMMC : DwcSdhciDxe + SdMmcPciHcDxe → DwcSdhciPlatformLib (RK3576)
   # PHY/IO mux retained from SPL; UEFI only ungates clocks + reads CD GPIO.
@@ -70,9 +70,8 @@
   # Enable so DwHdmiQpLib (DXE driver) and the bundled HdptxHdmi PHY get linked.
   DEFINE RK_DW_HDMI_QP_ENABLE    = TRUE
   # Enable the full display stack: Vop2Dxe + DwHdmiQpLib + LcdGraphicsOutputDxe.
-  # Without this, FvMainModules.fdf.inc !if-gates those drivers out of the FV and
-  # the physical HDMI link never comes up (GOP is installed by RK3576SimpleFbDxe
-  # but VOP2 hw / HDPTX PHY are never initialized).
+  # Without this, FvMainModules.fdf.inc leaves those drivers out of the FV and
+  # HDMI stays dark.
   DEFINE RK_DISPLAY_ENABLE       = TRUE
   # Non-OSI binaries not present for RK3576
   DEFINE RK_AMD_GOP_ENABLE       = FALSE
@@ -101,8 +100,7 @@
   #     UEFI phase: HS-only (the USBDP PHY is not brought up for this port).
   #     Kernel phase: SS+HS (phy-rockchip-usbdp.c in mainline Linux inits USBDP PHY).
   #   DWC3 DRD1 @ 0x23400000 (USB-A, u2phy1 + combphy1): SS + HS.
-  # PCDs (DwcXhci base addresses) are set further down. RK3576 has no
-  # EHCI/OHCI -> set count to 0 below.
+  # PCDs (DwcXhci base addresses) are set further down.
   DEFINE RK_USB_ENABLE             = TRUE
   # Boot option "Armbian (U-Boot)" for an Armbian SD card.  Needs the SPL
   # from scripts/build-spl.sh (SPL_ROCKCHIP_ARMBIAN_ONCE_SD_REQUEST): this

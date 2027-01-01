@@ -64,9 +64,10 @@
  *       is armed only if both are inside the code table, within 8 codes of
  *       each other, and below PcdTsadcTshutTemp - 20 C (100 C by default)
  *       after trim.  A channel that fails stays at 0x3FF and is not armed;
- *       the log says which and why.  A real 100 C at firmware time is
- *       not something to reset over in a loop, and a sensor that reads
- *       garbage must not reset the board on every boot.
+ *       the log says which and why, and RK3576Dxe calls this once more
+ *       right before an OS starts, for those channels only.  A real 100 C at
+ *       firmware time is not something to reset over in a loop, and a sensor
+ *       that reads garbage must not reset the board on every boot.
  *    3. COMP_SHUT(n) = code for (PcdTsadcTshutTemp + trim(n)), the same
  *       arithmetic as [L] (tshut_temp + trim_temp, then
  *       rk_tsadcv2_temp_to_code); for 120 C untrimmed that is code 389.
@@ -247,8 +248,9 @@ STATIC CONST TSADC_TABLE_ROW  mCodeTable[] = {
  *
  * Note for channels 3 and 5: [D] gives sensor@3 the ddr trim and sensor@5 the
  * gpu trim, while the TRM ([R] Table 19-1) and [D]'s own thermal zones say
- * channel 3 is the GPU and 5 the DDR.  Only channels 0-2 are exposed to ACPI,
- * where the two agree.
+ * channel 3 is the GPU and 5 the DDR (the vendor 6.1 kernel's thermal zones
+ * say DDR on 3 and GPU on 5).  All six are exposed to ACPI; zones 3 and 5
+ * carry the vendor's names (Thermal.asl).
  */
 STATIC CONST UINT16  mTrimOtpOffset[RK3576_TSADC_CHANNEL_COUNT] = {
   0x64, 0x24, 0x26, 0x28, 0x2A, 0x2C
@@ -503,10 +505,14 @@ TsadcTshutCode (
   return TsadcTempToCode (TempMc);
 }
 
+/* The channels a call of Rk3576TsadcArmTshut has armed */
+STATIC UINT32  mArmedChannels;
+
 /*
- * Arm the hardware thermal shutdown in CRU-reset mode.  The sequence and why
- * each step is there are at the top of this file.  Called with the TSADC
- * sampling, every COMP_SHUT at TSADC_COMP_UNREACHABLE and both outputs off.
+ * Arm the hardware thermal shutdown in CRU-reset mode, on the channels no
+ * earlier call armed.  The sequence and why each step is there are at the top
+ * of this file.  Called with the TSADC sampling, and these channels'
+ * COMP_SHUT at TSADC_COMP_UNREACHABLE and outputs off.
  */
 EFI_STATUS
 EFIAPI
@@ -533,7 +539,11 @@ Rk3576TsadcArmTshut (
     return EFI_UNSUPPORTED;
   }
 
-  if (((MmioRead32 (TSADC_REG (TSADC_GPIO_EN)) | MmioRead32 (TSADC_REG (TSADC_CRU_EN))) & 0xFFFF) != 0) {
+  if (mArmedChannels == TSADC_ALL_CHANNELS) {
+    return EFI_SUCCESS;
+  }
+
+  if (((MmioRead32 (TSADC_REG (TSADC_GPIO_EN)) | (MmioRead32 (TSADC_REG (TSADC_CRU_EN)) & ~mArmedChannels)) & 0xFFFF) != 0) {
     return EFI_ACCESS_DENIED;
   }
 
@@ -556,6 +566,10 @@ Rk3576TsadcArmTshut (
   Armed = 0;
   for (Channel = 0; Channel < RK3576_TSADC_CHANNEL_COUNT; Channel++) {
     Limit[Channel] = TSADC_COMP_UNREACHABLE;
+    if ((mArmedChannels & (1U << Channel)) != 0) {
+      continue;
+    }
+
     if (!ValidA[Channel] || !ValidB[Channel]) {
       DEBUG ((
         DEBUG_ERROR,
@@ -602,7 +616,7 @@ Rk3576TsadcArmTshut (
   }
 
   if (Armed == 0) {
-    DEBUG ((DEBUG_ERROR, "Rk3576Tsadc: TSHUT NOT armed on any channel\n"));
+    DEBUG ((DEBUG_ERROR, "Rk3576Tsadc: TSHUT NOT armed on any %achannel\n", (mArmedChannels != 0) ? "further " : ""));
     return EFI_NOT_READY;
   }
 
@@ -637,6 +651,7 @@ Rk3576TsadcArmTshut (
 
   /* Step 5: rk_tsadcv4_tshut_mode, TSHUT_MODE_CRU, [L]:1083-1089 */
   MmioWrite32 (TSADC_REG (TSADC_CRU_EN), HIWORD (Armed, Armed));
+  mArmedChannels |= Armed;
 
   DEBUG ((
     DEBUG_INFO,
@@ -652,11 +667,11 @@ Rk3576TsadcArmTshut (
       Channel,
       MmioRead32 (TSADC_REG (TSADC_COMP_SHUT (Channel))),
       TempB[Channel],
-      ((Armed & (1U << Channel)) != 0) ? "" : ", NOT armed"
+      ((mArmedChannels & (1U << Channel)) != 0) ? "" : ", NOT armed"
       ));
   }
 
-  if ((MmioRead32 (TSADC_REG (TSADC_CRU_EN)) & TSADC_ALL_CHANNELS) != Armed) {
+  if ((MmioRead32 (TSADC_REG (TSADC_CRU_EN)) & TSADC_ALL_CHANNELS) != mArmedChannels) {
     DEBUG ((DEBUG_ERROR, "Rk3576Tsadc: CRU_EN did not read back as written\n"));
     return EFI_DEVICE_ERROR;
   }
@@ -666,7 +681,9 @@ Rk3576TsadcArmTshut (
 Abort:
   /* Back out of reach; the outputs were never enabled */
   for (Channel = 0; Channel < RK3576_TSADC_CHANNEL_COUNT; Channel++) {
-    MmioWrite32 (TSADC_REG (TSADC_COMP_SHUT (Channel)), TSADC_COMP_UNREACHABLE);
+    if ((Armed & (1U << Channel)) != 0) {
+      MmioWrite32 (TSADC_REG (TSADC_COMP_SHUT (Channel)), TSADC_COMP_UNREACHABLE);
+    }
   }
 
   DEBUG ((

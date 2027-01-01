@@ -95,14 +95,13 @@ ResetWarm (
   ARM_MONITOR_ARGS  Args;
 
   Args.Arg0 = ARM_SMC_ID_PSCI_SYSTEM_RESET2_AARCH64;
+  Args.Arg1 = 0;                  // the architectural warm reset
+  Args.Arg2 = 0;
   ArmMonitorCall (&Args);
-  if (Args.Arg0 == ARM_SMC_PSCI_RET_SUCCESS) {
-    Args.Arg0 = ARM_SMC_ID_PSCI_SYSTEM_RESET2_AARCH64;
-    ArmMonitorCall (&Args);
-  } else {
-    DEBUG ((DEBUG_INFO, "RK3576: warm reboot not supported, issuing cold reboot\n"));
-    ResetCold ();
-  }
+
+  // It only comes back when TF-A has none.
+  DEBUG ((DEBUG_INFO, "RK3576: warm reboot not supported, issuing cold reboot\n"));
+  ResetCold ();
 }
 
 /**
@@ -144,13 +143,11 @@ ResetPlatformSpecific (
 
   ResetSubtype = GetResetPlatformSpecificGuid (DataSize, ResetData);
 
-  if (CompareGuid (ResetSubtype, &gRockchipResetTypeMaskromGuid)) {
+  if ((ResetSubtype != NULL) && CompareGuid (ResetSubtype, &gRockchipResetTypeMaskromGuid)) {
     DEBUG ((DEBUG_INFO, "RK3576: MaskROM reset: writing 0x%08X to 0x%08X\n",
             BOOT_BROM_DOWNLOAD, RK3576_BOOT_MODE_REG));
     MmioWrite32 (RK3576_BOOT_MODE_REG, BOOT_BROM_DOWNLOAD);
     /* TF-A handles SGRF reset-hold clearing in rockchip_soc_soft_reset_check_rstout() */
-  } else {
-    goto Exit;
   }
 
 Exit:

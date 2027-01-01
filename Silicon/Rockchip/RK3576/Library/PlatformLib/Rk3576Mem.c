@@ -189,15 +189,19 @@ ArmPlatformGetVirtualMemoryMap (
      * circular.
      *
      * So the only real test is to map it and use it: flip this to 1, boot,
-     * and read `memmap`. Usable DRAM shows up as ~3838 MB of conventional
+     * and read `memmap`. Usable DRAM shows up as ~4094 MB of conventional
      * memory and the board runs; unbacked space shows up as an external
      * abort the moment anything touches it.
      *
-     * Keep the top 256 MB reserved either way: Rockchip BL31 carves out a
-     * secure pool (OP-TEE TA memory, SCMI mailbox) at the top of DRAM.
+     * DRAM is handed out to its very top. Nothing secure lives up there: the
+     * image packages open-source TF-A (binaries/bl31.elf, v2.14.0) and no
+     * OP-TEE. TF-A's fw_init() rewrites all 16 DDR firewall regions at every
+     * boot and leaves only one enabled, [0x40000000 .. 0x40100000), its own
+     * TZRAM; its address space ends at 4 GB. The 256 MB that used to be kept
+     * back here was for a secure pool of Rockchip's BL31, which
+     * scripts/package.sh no longer falls back to for that reason.
      */
     #define RK3576_MAP_FULL_DRAM      1
-    #define RK3576_SECURE_TOP_RESERVE 0x10000000ULL  /* top 256 MB, BL31 */
 
     //
     // SCMI shared memory, one page.
@@ -250,8 +254,7 @@ ArmPlatformGetVirtualMemoryMap (
     // running firmware volume or the variable store.
     {
  #if RK3576_MAP_FULL_DRAM
-      UINT64  DramTop = (RK3576_DRAM_BASE + mSystemMemorySize) -
-                        RK3576_SECURE_TOP_RESERVE;
+      UINT64  DramTop = RK3576_DRAM_BASE + mSystemMemorySize;
  #else
       UINT64  DramTop = MIN (RK3576_DRAM_BASE + mSystemMemorySize,
                              RK3576_LOW_DRAM_TOP);
@@ -273,14 +276,15 @@ ArmPlatformGetVirtualMemoryMap (
       VirtualMemoryInfo[Index].Type          = RK3576_MEM_BASIC_REGION;
       VirtualMemoryInfo[Index++].Name        = L"System RAM (< FV)";
 
-      // Firmware Volume: reserved, because nothing else claims it and the
+      // Firmware Volume: allocated, because nothing else claims it and the
       // DXE allocator would otherwise be free to hand out the pages the
-      // running firmware volume lives in.
+      // running firmware volume lives in.  Boot services memory: the OS gets
+      // it back, nothing in it is used once it runs.
       VirtualMemoryTable[Index].PhysicalBase = FvBase;
       VirtualMemoryTable[Index].VirtualBase  = VirtualMemoryTable[Index].PhysicalBase;
       VirtualMemoryTable[Index].Length       = FvSize;
       VirtualMemoryTable[Index].Attributes   = ARM_MEMORY_REGION_ATTRIBUTE_WRITE_BACK;
-      VirtualMemoryInfo[Index].Type          = RK3576_MEM_RESERVED_REGION;
+      VirtualMemoryInfo[Index].Type          = RK3576_MEM_BOOT_REGION;
       VirtualMemoryInfo[Index++].Name        = L"UEFI FV";
 
       //

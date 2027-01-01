@@ -31,11 +31,13 @@
   Silicon/Rockchip/RK3576/RK3576.dec
 
 [LibraryClasses]
+  BaseMemoryLib
   DebugLib
   DevicePathLib
   MemoryAllocationLib
   RockchipPlatformLib
   UefiBootServicesTableLib
+  UefiRuntimeServicesTableLib
 
 [Pcd]
   gRK3576TokenSpaceGuid.PcdComboPhy0ModeDefault

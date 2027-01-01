@@ -1,0 +1,26 @@
+## @file
+#
+#  The USB3 half of the RK3576 USB/DP combo PHY, for boot and runtime use.
+#
+#  SPDX-License-Identifier: BSD-2-Clause-Patent
+#
+##
+
+[Defines]
+  INF_VERSION                    = 0x00010019
+  BASE_NAME                      = Rk3576UsbDpPhyLib
+  FILE_GUID                      = 18c50e86-8b71-44a5-a628-32ad35f89c14
+  MODULE_TYPE                    = BASE
+  VERSION_STRING                 = 1.0
+  LIBRARY_CLASS                  = Rk3576UsbDpPhyLib
+
+[Sources]
+  Rk3576UsbDpPhyLib.c
+
+[Packages]
+  MdePkg/MdePkg.dec
+  Silicon/Rockchip/RK3576/RK3576.dec
+
+[LibraryClasses]
+  IoLib
+  TimerLib

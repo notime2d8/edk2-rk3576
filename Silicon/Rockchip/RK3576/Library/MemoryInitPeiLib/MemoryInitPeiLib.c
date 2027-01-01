@@ -109,6 +109,21 @@ AddReservedMemoryRegion (
     );
 }
 
+STATIC
+VOID
+AddBootServicesRegion (
+  IN ARM_MEMORY_REGION_DESCRIPTOR  *Desc
+  )
+{
+  AddBasicMemoryRegion (Desc);
+
+  BuildMemoryAllocationHob (
+    Desc->PhysicalBase,
+    Desc->Length,
+    EfiBootServicesData
+    );
+}
+
 void  (*AddRegion[]) (
   IN ARM_MEMORY_REGION_DESCRIPTOR  *Desc
   ) = {
@@ -116,6 +131,7 @@ void  (*AddRegion[]) (
   AddBasicMemoryRegion,
   AddRuntimeServicesRegion,
   AddReservedMemoryRegion,
+  AddBootServicesRegion,
 };
 
 /*++
@@ -145,7 +161,7 @@ MemoryPeim (
   RK3576_MEMORY_REGION_INFO     *MemoryInfo;
   UINTN                         Index;
 
-  DEBUG ((DEBUG_INFO, "%s\n", __FUNCTION__));
+  DEBUG ((DEBUG_INFO, "%a\n", __FUNCTION__));
   CHKPT ('c');
 
   // Get Virtual Memory Map from the Platform Library

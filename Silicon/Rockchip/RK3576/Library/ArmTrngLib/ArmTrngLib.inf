@@ -1,0 +1,27 @@
+#/** @file
+#
+#  ArmTrngLib on the RK3576's own random number generator.
+#
+#  SPDX-License-Identifier: BSD-2-Clause-Patent
+#
+#**/
+
+[Defines]
+  INF_VERSION                    = 0x0001001A
+  BASE_NAME                      = Rk3576ArmTrngLib
+  FILE_GUID                      = 4D0B1C57-6E1F-4B8B-9C0E-2F5A7D1E93C4
+  MODULE_TYPE                    = BASE
+  VERSION_STRING                 = 1.0
+  LIBRARY_CLASS                  = ArmTrngLib
+
+[Sources]
+  ArmTrngLib.c
+
+[Packages]
+  MdePkg/MdePkg.dec
+
+[LibraryClasses]
+  BaseLib
+  BaseMemoryLib
+  IoLib
+  TimerLib
