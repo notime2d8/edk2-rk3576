@@ -27,7 +27,7 @@ STATIC EFI_ACPI_SERIAL_PORT_CONSOLE_REDIRECTION_TABLE  Spcr = {
   ARM_GAS32 (FixedPcdGet64 (PcdSerialRegisterBase)),
   EFI_ACPI_SERIAL_PORT_CONSOLE_REDIRECTION_TABLE_INTERRUPT_TYPE_GIC,
   0,                                                                           /* Irq */
-  365,                                                                         /* GlobalSystemInterrupt */
+  108,                                                                         /* GlobalSystemInterrupt: UART0, SPI 76 */
   0,
   EFI_ACPI_SERIAL_PORT_CONSOLE_REDIRECTION_TABLE_PARITY_NO_PARITY,
   EFI_ACPI_SERIAL_PORT_CONSOLE_REDIRECTION_TABLE_STOP_BITS_1,
