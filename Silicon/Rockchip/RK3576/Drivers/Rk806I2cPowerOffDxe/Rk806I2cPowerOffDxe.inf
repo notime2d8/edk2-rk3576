@@ -27,6 +27,7 @@
 
 [LibraryClasses]
   BaseLib
+  BaseMemoryLib
   DebugLib
   IoLib
   PcdLib
@@ -42,11 +43,15 @@
 
 [Protocols]
   gEfiVariableArchProtocolGuid           ## DEPEX
+  gEdkiiPlatformSpecificResetHandlerProtocolGuid  ## CONSUMES
 
 [FixedPcd]
   gRK3576TokenSpaceGuid.PcdRk806I2cBase
   gRK3576TokenSpaceGuid.PcdRk806I2cAddress
   gRK3576TokenSpaceGuid.PcdAcpiPwrKeySupported
+  gRK3576TokenSpaceGuid.PcdRk806RestartOnReset
+  gRK3576TokenSpaceGuid.PcdTsadcEnable
+  gRK3576TokenSpaceGuid.PcdTsadcTshutEnable
 
 [Pcd]
   gRK3576TokenSpaceGuid.PcdAcpiPwrKey
