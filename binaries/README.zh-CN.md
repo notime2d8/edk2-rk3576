@@ -7,8 +7,9 @@
 
 | 文件 | 是什么 |
 |---|---|
-| `bl31.elf` | TF-A BL31 v2.14.0，开源。优先使用。 |
-| `rk3576_bl31_vendor.elf` | Rockchip 的 BL31，没有 `bl31.elf` 时使用。 |
+| `bl31.elf` | TF-A BL31，开源。`package.sh` 使用这个文件。由上游提交 de387341ee（v2.14.0 之后 888 个提交）加上 `bl31-keep-core-in-wfi.patch` 构建：`make PLAT=rk3576 DEBUG=0 E=0 CROSS_COMPILE=aarch64-linux-gnu- bl31`（GCC 15.2）。 |
+| `bl31-keep-core-in-wfi.patch` | 对该源码的唯一改动：正在断电的核心一直停在 WFI，直到电源被切断。否则这段时间内到来的中断会让 BL31 panic，导致整机复位。 |
+| `rk3576_bl31_vendor.elf` | Rockchip 的 BL31，仅供参考，不使用：它可能在 DRAM 顶部保留安全内存，而固件把那部分交给操作系统。 |
 | `rk3576_ddr.bin` | LPDDR5 初始化 blob v1.09，由 SPL 使用。它**不是** `rkdeveloptool db` 要的文件：那个命令要的是 RKLD 格式的 loader（前四个字节是 `LDR `），本仓库里没有。 |
 | `idblock_mainline.bin` | U-Boot SPL（idbloader），用 U-Boot e3405917a180 的 `rock-4d-rk3576_defconfig` 加上 `CONFIG_SPI_FLASH_XMC=y` 构建，DDR blob v1.09。如果有新构建的 `out/<BOARD>/idbloader.img`，`package.sh` 会优先用它，而不是这个文件。 |
 | `idblock_cm5io.bin` | 带 CM5-IO 底板 overlay 的 U-Boot SPL 2026.07-rc3。`boards/cm5io.conf` 通过 `IDBLOCK_OVERRIDE` 固定使用它；`idblock_mainline.bin` 是 2026.04 版，比这个 overlay 更早。 |
