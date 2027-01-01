@@ -141,6 +141,15 @@ extern "C" {
 #define CRU_CLKSEL_CON(n)   (CRU_BASE + 0x300 + (n) * 4)
 #define CRU_SOFTRST_CON(n)  (CRU_BASE + 0xA00 + (n) * 4)
 
+/*
+ * Hardware spinlocks (hwlock: hwspinlock@2ab00000), 64 registers. aclk_spinlock
+ * and SRST_A_SPINLOCK are bit 4 of these two registers.
+ */
+#define HWSPINLOCK_BASE         0x2AB00000UL
+#define HWSPINLOCK_CLKGATE_CON  CRU_CLKGATE_CON (19)
+#define HWSPINLOCK_SOFTRST_CON  CRU_SOFTRST_CON (19)
+#define HWSPINLOCK_CRU_BIT      (1U << 4)
+
 /* PHP CRU domain (PCIe/SATA combo PHY clocks), offset 0x8000 from CRU_BASE */
 #define PHP_CRU_BASE             (CRU_BASE + 0x8000)
 #define PHP_CRU_CLKGATE_CON(n)   (PHP_CRU_BASE + 0x800 + (n) * 4)
@@ -269,52 +278,6 @@ extern "C" {
 /* RTC interrupt: GPIO0 PA0 = bank 0, pin 0 */
 #define RTC_INT_BANK      0
 #define RTC_INT_PIN       GPIO_PIN_PA0
-
-/* ---------------------------------------------------------------
- * Clock and reset IDs.
- *
- * WARNING: these are RK3588's, not RK3576's.  They are the indices into
- * the Clocks[]/Resets[] tables in Rk3576CruLib.c, which is itself still
- * RK3588's clock tree; see the warning at the top of that file.  They
- * live here because <Soc.h> is where CruLib.h expects to find them and
- * RK3576's is now the only Soc.h in the tree.
- *
- * CLK_SARADC and RESET_SRST_P_SARADC have no consumer any more (SaradcLib
- * was deleted rather than left as a trap), but the entries stay because the
- * Clocks[]/Resets[] tables in Rk3576CruLib.c are indexed by these enumerators
- * and removing one shifts every index after it.  Replacing this with the real
- * RK3576 clock tree is still open.
- * --------------------------------------------------------------- */
-typedef enum {
-  PLL_LPLL = 0,
-  PLL_B0PLL,
-  PLL_B1PLL,
-  PLL_CPLL,
-  PLL_GPLL,
-  PLL_NPLL,
-  PLL_V0PLL,
-  PLL_PPLL,
-  PLL_AUPLL,
-  CCLK_EMMC,
-  SCLK_SFC,
-  CCLK_SRC_SDIO,
-  BCLK_EMMC,
-  CLK_REF_PIPE_PHY0,
-  CLK_REF_PIPE_PHY1,
-  CLK_REF_PIPE_PHY2,
-  DCLK_VOP2,
-  DCLK_VOP2_SRC,
-  CLK_I2S0_8CH_TX_SRC,
-  MCLK_I2S0_8CH_TX,
-  MCLK_I2S1_8CH_TX,
-  CLK_SARADC,
-  CLK_COUNT
-} RK3588_CLOCK_IDS;
-
-typedef enum {
-  RESET_SRST_P_SARADC = 0,
-  RESET_COUNT
-} RK3588_RESET_IDS;
 
 #ifdef __cplusplus
 }

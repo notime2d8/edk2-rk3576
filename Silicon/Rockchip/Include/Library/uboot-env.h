@@ -88,14 +88,23 @@ typedef UINT16 __be16;
 #define readl(addr)		MmioRead32(addr)
 
 //
-// TODO: Actually check for timeout below...
+// The waits end.  timeout_us of 0 waits for ever, as in Linux.  A limit counts
+// the delays only and is 20 ms at least: some callers' limits were never tried
+// while these macros ignored them, and one is a single millisecond.
 //
+#define POLL_LIMIT_US(us)	(((us) != 0 && (us) < 20000) ? 20000 : (us))
+
 #define readx_poll_timeout(op, addr, val, cond, timeout_us)	\
 ({ \
+	uint64_t __limit = POLL_LIMIT_US((uint64_t)(timeout_us)); \
+	uint64_t __waited = 0; \
 	for (;;) { \
 		(val) = op(addr); \
 		if (cond) \
 			break; \
+		if (__limit && __waited++ >= __limit) \
+			break; \
+		udelay(1); \
 	} \
 	(cond) ? 0 : -ETIMEDOUT; \
 })
@@ -107,14 +116,19 @@ typedef UINT16 __be16;
 				      timeout_ms) \
 ({ \
 	int __ret; \
+	uint64_t __limit = POLL_LIMIT_US((uint64_t)(timeout_ms) * 1000); \
+	uint64_t __waited = 0; \
+	uint64_t __step = (sleep_us) ? (sleep_us) : 1; \
 	for (;;) { \
 		__ret = regmap_read((map), (addr), &(val)); \
 		if (__ret) \
 			break; \
 		if (cond) \
 			break; \
-		if ((sleep_us)) \
-			udelay((sleep_us)); \
+		if (__limit && __waited >= __limit) \
+			break; \
+		udelay(__step); \
+		__waited += __step; \
 	} \
 	__ret ?: ((cond) ? 0 : -ETIMEDOUT); \
 })

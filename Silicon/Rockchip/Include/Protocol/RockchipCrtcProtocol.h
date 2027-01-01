@@ -81,6 +81,18 @@ EFI_STATUS
   IN OUT DISPLAY_STATE           *DisplayState
   );
 
+/**
+  Stop reading the frame buffer of every lit port, or start again.  The port
+  and its link go on with a black picture, so nothing has to be set up again:
+  the picture is back at the next frame.
+**/
+typedef
+EFI_STATUS
+(EFIAPI *ROCKCHIP_CRTC_SCAN_OUT)(
+  IN ROCKCHIP_CRTC_PROTOCOL      *This,
+  IN BOOLEAN                     On
+  );
+
 struct _ROCKCHIP_CRTC_PROTOCOL {
   VOID                       *Private;
   ROCKCHIP_CRTC_PREINIT      Preinit;
@@ -96,6 +108,7 @@ struct _ROCKCHIP_CRTC_PROTOCOL {
   BOOLEAN                    HdmiHpd;
   BOOLEAN                    Active;
   BOOLEAN                    AssignPlane;
+  ROCKCHIP_CRTC_SCAN_OUT     ScanOut;        // may be NULL
 };
 
 extern EFI_GUID  gRockchipCrtcProtocolGuid;

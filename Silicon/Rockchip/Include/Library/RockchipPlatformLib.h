@@ -109,6 +109,21 @@ UsbTypeCGetOrientation (
   IN UINT32  Port
   );
 
+/**
+  One look for a device on a USB-C port that was empty at the start, called
+  every 200 ms while the menus are open.  Only for a board that sets
+  PcdUsbCGuardedHandoff.
+
+  @param[in]  Look   FALSE: no more looks, the port goes back to Rd.
+
+  @return  TRUE once a device is there; UsbPortPowerEnable supplies it.
+**/
+BOOLEAN
+EFIAPI
+UsbTypeCSinkArrived (
+  IN BOOLEAN  Look
+  );
+
 //
 // The port as a USB device (USB disk mode, UsbHcdInitDxe/UsbDevicePort.c).
 // Only for a board that sets PcdUsbDevicePortConnector.

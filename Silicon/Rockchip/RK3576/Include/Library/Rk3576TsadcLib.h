@@ -52,9 +52,11 @@ Rk3576TsadcInit (
 /**
   Arm the TSADC's TSHUT output to the CRU on every channel whose readings
   are valid, stable and well below the threshold; see Rk3576TsadcLib.c for
-  the exact checks.  Called by Rk3576TsadcInit.
+  the exact checks.  Called by Rk3576TsadcInit.  A later call tries the
+  channels that failed them, and returns at once if there are none.
 
-  @retval EFI_SUCCESS        Armed on at least one channel (the log says which).
+  @retval EFI_SUCCESS        Armed on at least one channel (the log says which),
+                             or on all of them before.
   @retval EFI_UNSUPPORTED    PcdTsadcTshutEnable is FALSE.
   @retval EFI_ACCESS_DENIED  A TSHUT output was already enabled; not touched.
   @retval EFI_NOT_READY      No channel passed the checks; nothing armed.

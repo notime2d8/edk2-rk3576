@@ -141,14 +141,8 @@
   INF Silicon/Rockchip/Drivers/ScreenshotDxe/ScreenshotDxe.inf
   INF Silicon/Rockchip/Drivers/DebugReportDxe/DebugReportDxe.inf
   INF Silicon/Rockchip/Drivers/Vop2Dxe/Vop2Dxe.inf
-!if $(RK_ANALOGIX_DP_ENABLE) == TRUE
-  INF Silicon/Rockchip/Library/DisplayLib/AnalogixDpLib.inf
-!endif
 !if $(RK_DW_HDMI_QP_ENABLE) == TRUE
   INF Silicon/Rockchip/Library/DisplayLib/DwHdmiQpLib.inf
-!endif
-!if $(RK_DW_DP_ENABLE) == TRUE
-  INF Silicon/Rockchip/Library/DisplayLib/DwDpLib.inf
 !endif
 !if $(RK_DW_MIPI_DSI2_ENABLE) == TRUE
   INF Silicon/Rockchip/Library/DisplayLib/DwMipiDsi2Lib.inf
@@ -167,9 +161,7 @@
   # USB Support
   #
 !if $(RK_USB_ENABLE) == TRUE
-  INF MdeModulePkg/Bus/Pci/EhciDxe/EhciDxe.inf
   INF MdeModulePkg/Bus/Pci/XhciDxe/XhciDxe.inf
-  INF Silicon/Rockchip/Drivers/OhciDxe/OhciDxe.inf
 
   # USB controllers installer
   INF Silicon/Rockchip/Drivers/UsbHcdInitDxe/UsbHcd.inf

@@ -50,7 +50,7 @@ NumBlocks     = 0x1000
 # RegionType <FV, DATA, or FILE>
 #
 ################################################################################
-0x00200000|0x00D00000
+0x00200000|0x00400000
 gArmTokenSpaceGuid.PcdFvBaseAddress|gArmTokenSpaceGuid.PcdFvSize
 FV = BL33_AP_UEFI
 
@@ -59,9 +59,9 @@ FV = BL33_AP_UEFI
 # On SD and eMMC, RkFvbDxe keeps a checksummed copy of the variable store
 # here once the OS owns the medium, and commits it on the next boot.  It has
 # to be DRAM the boot chain leaves alone across a reset: the SPL loads the FV
-# to 0x40800000, appends its DTB (about 190 KB) right after the FV, and loads
-# "nvdata" at 0x415C0000.  The FV region ends at 0x41500000, so this leaves
-# 512 KB for the DTB.  Rk3576Mem.c keeps the range out of the allocator.
+# to 0x40800000, appends its DTB (about 190 KB) right after the FV, which ends
+# at 0x40C00000, and loads "nvdata" at 0x415C0000.  Rk3576Mem.c keeps the
+# range out of the allocator.
 0x00F80000|0x00040000
 gRockchipTokenSpaceGuid.PcdRkFvbRuntimeStoreBase|gRockchipTokenSpaceGuid.PcdRkFvbRuntimeStoreSize
 
@@ -99,7 +99,7 @@ BlockSize          = 0x40
 # Fix: set explicit NumBlocks to 14MB (0x38000 × 0x40 = 14,680,064 bytes).
 # This gives ~1.8MB free space after the current ~12.17MB of modules.
 # The extra 1.8MB of 0xFF free space LZMA-compresses to ~4 KB, so
-# BL33_AP_UEFI.Fv (5MB container, currently 67% free) is unaffected.
+# BL33_AP_UEFI.Fv is unaffected.
 #
 # 16MB since the RTC change: I2cDxe and the I2C bus driver on every board put
 # the ROCK 4D 52KB over 15MB (it was 98% full).  A runtime driver takes 256KB
@@ -153,29 +153,15 @@ READ_LOCK_STATUS   = TRUE
   INF Silicon/Rockchip/RK3576/Drivers/NullPageDxe/NullPageDxe.inf
 
   #
-  # Simple Framebuffer GOP: NOT BUILT.
-  #
-  # RK3576SimpleFbDxe adopts whatever framebuffer the SPL left configured and
-  # installs a GOP over it, instead of programming VOP2 ourselves. It was
-  # written before the Vop2Dxe/DwHdmiQpLib path worked and has never been
-  # built into an image; it is kept because it is the natural fallback if the
-  # native display path is abandoned, and because it is the only code here
-  # that reads the SPL's inherited VOP2 state.
-  #
-  # It compiles against nothing that is verified; treat it as unbuilt code,
-  # not as a working alternative, and re-check it against Vop2Regs.h before
-  # enabling.
-  #
-  #INF Silicon/Rockchip/RK3576/Drivers/RK3576SimpleFbDxe/RK3576SimpleFbDxe.inf
-
-  #
   # PCI Support
   #
   # This was force-disabled while the only host-bridge library available was
   # RK3588's, which touches PCIe MMIO at 0xFD8D_xxxx. That is unmapped on RK3576, so
   # it took a data abort (translation fault L2, ESR=0x96000046).  Rk3576PciHostBridgeLib
   # is what the DSC chain resolves now, so PCIe is enabled.
+!ifndef RK3576_PCIE_ENABLE
   DEFINE RK3576_PCIE_ENABLE = TRUE
+!endif
 !if $(RK3576_PCIE_ENABLE) == TRUE
   INF ArmPkg/Drivers/ArmPciCpuIo2Dxe/ArmPciCpuIo2Dxe.inf
   INF MdeModulePkg/Bus/Pci/PciBusDxe/PciBusDxe.inf

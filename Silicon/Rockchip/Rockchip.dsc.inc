@@ -109,11 +109,7 @@
   # a 2 MB circular log in memory that DebugReportDxe saves.  The buffer is
   # set up in PrePi by MemLogPlatformPeiLib (the SEC section below).
   #
-!if $(TARGET) == RELEASE
   DebugLib|Silicon/Rockchip/Library/MemLogDebugLib/MemLogDebugLib.inf
-!else
-  DebugLib|Silicon/Rockchip/Library/MemLogDebugLib/MemLogDebugLib.inf
-!endif
   MemDebugLogLib|OvmfPkg/Library/MemDebugLogLib/MemDebugLogLibNull.inf
   DebugPrintErrorLevelLib|MdePkg/Library/BaseDebugPrintErrorLevelLib/BaseDebugPrintErrorLevelLib.inf
 
@@ -255,7 +251,6 @@
   EdkiiSystemCapsuleLib|SignedCapsulePkg/Library/EdkiiSystemCapsuleLib/EdkiiSystemCapsuleLib.inf
   IniParsingLib|SignedCapsulePkg/Library/IniParsingLib/IniParsingLib.inf
   TlsLib|CryptoPkg/Library/TlsLib/TlsLib.inf
-  #PlatformFlashAccessLib|Silicon/Rockchip/Library/PlatformFlashAccessLib/PlatformFlashAccessLibDxe.inf
 
   ImagePropertiesRecordLib|MdeModulePkg/Library/ImagePropertiesRecordLib/ImagePropertiesRecordLib.inf
 
@@ -272,9 +267,6 @@
   #
   RkAtagsLib|Silicon/Rockchip/Library/RkAtagsLib/RkAtagsLib.inf
   SdramLib|Silicon/Rockchip/Library/SdramLib/SdramLib.inf
-  CruLib|Silicon/Rockchip/Library/CruLib/CruLib.inf
-  SpiLib|Silicon/Rockchip/Library/SpiLib/SpiLib.inf
-  RK806|Silicon/Rockchip/Library/SpiLib/RK806.inf
   PWMLib|Silicon/Rockchip/Library/PWMLib/PWMLib.inf
   RockchipDisplayLib|Silicon/Rockchip/Library/DisplayLib/RockchipDisplayLib.inf
 
@@ -375,7 +367,7 @@
   # asks whether it is defined), and the images are built RELEASE.  So every
   # runtime driver fell through to BaseDebugLibSerialPort from
   # [LibraryClasses.common].  Upstream gets away with that because its
-  # RELEASE PcdDebugPropertyMask is 0; RK3576Base.dsc.inc sets 0x2F so the
+  # RELEASE PcdDebugPropertyMask is 0; RK3576Base.dsc.inc sets 0x07 so the
   # RELEASE images still log, and then any DEBUG() reached after
   # ExitBootServices writes the UART at 0x2AD40000.  That page is not in the
   # runtime memory map, so the OS takes the fault.  The first one an OS hits
@@ -401,10 +393,15 @@ FspiLib|Silicon/Rockchip/Library/FspiLib/FspiLib.inf
 ###################################################################################################
 
 [BuildOptions]
-  GCC:*_*_AARCH64_CC_FLAGS  = -Wno-error=unused-function
+  # The map: file names in messages without the build folder.
+  GCC:*_*_AARCH64_CC_FLAGS  = -ffile-prefix-map=$(SOURCE_ROOT)/=
 
   # Compile with symbols to support overlays.
   *_*_*_DTC_FLAGS = -@
+
+  # A release image names no file of the PC it was built on: without this
+  # every module keeps the full path of its debug file.
+  GCC:RELEASE_*_*_GENFW_FLAGS = --zero
 
 [BuildOptions.common.EDKII.DXE_RUNTIME_DRIVER]
   GCC:*_*_ARM_DLINK_FLAGS = -z common-page-size=0x1000
@@ -450,11 +447,10 @@ FspiLib|Silicon/Rockchip/Library/FspiLib/FspiLib.inf
   gEfiMdePkgTokenSpaceGuid.PcdUefiLibMaxPrintBufferSize|320
   gEfiMdePkgTokenSpaceGuid.PcdDefaultTerminalType|4
 
-  # No hardware TRNG on any current Rockchip SoC (RK3576/RK3588).
-  # BaseRngLibTimerLib is used as the RngLib backend.  Disabling
-  # PcdEnforceSecureRngAlgorithms lets DxeNetLib.PseudoRandom() fall
-  # through to GetRNG(NULL) which uses the timer-based PRNG instead of
-  # asserting when no cryptographic RNG algorithm is available.
+  # RngLib is BaseRngLibTimerLib.  RngDxe offers the chip's generator before it
+  # where ArmTrngLib has one (RK3576).  Disabling PcdEnforceSecureRngAlgorithms
+  # lets DxeNetLib.PseudoRandom() take GetRNG(NULL), the first of the two,
+  # instead of asserting when no cryptographic RNG algorithm is available.
   gEfiMdePkgTokenSpaceGuid.PcdEnforceSecureRngAlgorithms|FALSE
 
   gEfiMdePkgTokenSpaceGuid.PcdDebugPropertyMask|$(DEBUG_PROPERTY_MASK)
@@ -522,7 +518,7 @@ FspiLib|Silicon/Rockchip/Library/FspiLib/FspiLib.inf
   gEfiMdePkgTokenSpaceGuid.PcdUefiVariableDefaultLangCodes|"engzho"
 
 [PcdsDynamicHii.common.DEFAULT]
-  gEfiMdePkgTokenSpaceGuid.PcdPlatformBootTimeOut|L"Timeout"|gEfiGlobalVariableGuid|0x0|5 # Variable: L"Timeout"
+  gEfiMdePkgTokenSpaceGuid.PcdPlatformBootTimeOut|L"Timeout"|gEfiGlobalVariableGuid|0x0|3 # Variable: L"Timeout"
   gEfiMdeModulePkgTokenSpaceGuid.PcdBootDiscoveryPolicy|L"BootDiscoveryPolicy"|gBootDiscoveryPolicyMgrFormsetGuid|0x0|2 # Connect All
 
 ################################################################################
@@ -670,8 +666,10 @@ FspiLib|Silicon/Rockchip/Library/FspiLib/FspiLib.inf
   #
   # I2C Bus & Devices
   #
+!if $(RK_I2C_ENABLE) != FALSE
   MdeModulePkg/Bus/I2c/I2cDxe/I2cDxe.inf
   Silicon/Rockchip/Drivers/I2c/I2cDxe/I2cDxe.inf
+!endif
 !if $(RK_860X_REGULATOR_ENABLE) == TRUE
   Silicon/Rockchip/Drivers/I2c/Rk860xRegulatorDxe/Rk860xRegulatorDxe.inf
 !endif
@@ -685,14 +683,8 @@ FspiLib|Silicon/Rockchip/Library/FspiLib/FspiLib.inf
   Silicon/Rockchip/Drivers/ScreenshotDxe/ScreenshotDxe.inf
   Silicon/Rockchip/Drivers/DebugReportDxe/DebugReportDxe.inf
   Silicon/Rockchip/Drivers/Vop2Dxe/Vop2Dxe.inf
-!if $(RK_ANALOGIX_DP_ENABLE) == TRUE
-  Silicon/Rockchip/Library/DisplayLib/AnalogixDpLib.inf
-!endif
 !if $(RK_DW_HDMI_QP_ENABLE) == TRUE
   Silicon/Rockchip/Library/DisplayLib/DwHdmiQpLib.inf
-!endif
-!if $(RK_DW_DP_ENABLE) == TRUE
-  Silicon/Rockchip/Library/DisplayLib/DwDpLib.inf
 !endif
 !if $(RK_DW_MIPI_DSI2_ENABLE) == TRUE
   Silicon/Rockchip/Library/DisplayLib/DwMipiDsi2Lib.inf
@@ -709,7 +701,7 @@ FspiLib|Silicon/Rockchip/Library/FspiLib/FspiLib.inf
   #
   # USB Support
   #
-  MdeModulePkg/Bus/Pci/EhciDxe/EhciDxe.inf
+!if $(RK_USB_ENABLE) != FALSE
   MdeModulePkg/Bus/Pci/XhciDxe/XhciDxe.inf {
     <LibraryClasses>
       # Serial only, not the memory debug log: with the log, the TaishanPi
@@ -717,7 +709,6 @@ FspiLib|Silicon/Rockchip/Library/FspiLib/FspiLib.inf
       # at every boot (timing; the DMA buffers do not move).
       DebugLib|MdePkg/Library/BaseDebugLibSerialPort/BaseDebugLibSerialPort.inf
   }
-  Silicon/Rockchip/Drivers/OhciDxe/OhciDxe.inf
 
   # USB controllers installer
   Silicon/Rockchip/Drivers/UsbHcdInitDxe/UsbHcd.inf {
@@ -757,6 +748,7 @@ FspiLib|Silicon/Rockchip/Library/FspiLib/FspiLib.inf
   MdeModulePkg/Bus/Usb/UsbKbDxe/UsbKbDxe.inf
   MdeModulePkg/Bus/Usb/UsbMouseDxe/UsbMouseDxe.inf
   MdeModulePkg/Bus/Usb/UsbMouseAbsolutePointerDxe/UsbMouseAbsolutePointerDxe.inf
+!endif
 
   #
   # PCI Support
